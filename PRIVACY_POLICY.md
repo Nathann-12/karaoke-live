@@ -45,3 +45,6 @@ The extension makes external HTTPS requests to download model weights (such as `
 
 ### 5. Contact
 If you have questions about this privacy policy, please contact the developer via [GitHub Issues](https://github.com/Nathann-12/karaoke-live/issues).
+
+### 6. Chrome Web Store Limited Use
+Karaoke Live's use of information received from Google APIs adheres to the [Chrome Web Store User Data Policy](https://developer.chrome.com/docs/webstore/program-policies/policies), including its Limited Use requirements.
