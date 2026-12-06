@@ -146,7 +146,6 @@ function render(result) {
 }
 
 async function refresh() {
-  if (pending) return;
   try {
     if (tabId == null) {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -154,6 +153,7 @@ async function refresh() {
     }
     const result = await send("status");
     if (!pending) render(result);
+    else if (result.setupMessage) statusLine.textContent = result.setupMessage;
   } catch (error) {
     if (!pending) render({ active: false, error: error.message });
   }

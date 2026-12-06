@@ -64,6 +64,7 @@ async function stop(current = session, error) {
   current.stream?.getTracks().forEach((track) => track.stop());
   current.socket?.close();
   await current.browserAdapter?.close().catch(() => {});
+  await current.browserSession?.close().catch(() => {});
   current.timelineCache?.clear();
   current.pendingDry?.clear();
   await current.context?.close().catch(() => {});
@@ -190,6 +191,24 @@ async function start(streamId, tabId, syncVideo, requestedMode, inlineVideo, eng
   session = current;
   lastError = undefined;
   try {
+    // Consume Chrome's short-lived capture token before model download and warmup.
+    const captureVideo = syncVideo && !inlineVideo;
+    const requestedStream = navigator.mediaDevices.getUserMedia({
+      audio: { mandatory: { chromeMediaSource: "tab", chromeMediaSourceId: streamId } },
+      video: captureVideo ? { mandatory: { chromeMediaSource: "tab", chromeMediaSourceId: streamId, maxFrameRate: 10 } } : false,
+    });
+    requestedStream.then((stream) => {
+      if (session !== current) stream.getTracks().forEach((track) => track.stop());
+    }, () => {});
+    const stream = await withTimeout(requestedStream, 4000, "Chrome ยังรับเสียงจากแท็บนี้ไม่ได้");
+    if (session !== current) {
+      stream.getTracks().forEach((track) => track.stop());
+      return status();
+    }
+    current.stream = stream;
+    stream.getAudioTracks().forEach((track) => {
+      track.addEventListener("ended", () => stop(current), { once: true });
+    });
     let socket = null;
     let browserSession = null;
     const modeTarget = requestedMode === "six" ? "six" : "hd";
@@ -223,6 +242,7 @@ async function start(streamId, tabId, syncVideo, requestedMode, inlineVideo, eng
         await browserSession.close();
         return status();
       }
+      current.browserSession = browserSession;
       current.mode = modeTarget;
       current.delayMs = browserSession.delayMs;
       current.deadlineMs = browserSession.deadlineMs;
@@ -240,24 +260,6 @@ async function start(streamId, tabId, syncVideo, requestedMode, inlineVideo, eng
     }
     current.syncVideo = syncVideo;
     current.inlineVideo = inlineVideo;
-    const captureVideo = syncVideo && !inlineVideo;
-    const requestedStream = navigator.mediaDevices.getUserMedia({
-      audio: { mandatory: { chromeMediaSource: "tab", chromeMediaSourceId: streamId } },
-      video: captureVideo ? { mandatory: { chromeMediaSource: "tab", chromeMediaSourceId: streamId, maxFrameRate: 10 } } : false,
-    });
-    requestedStream.then((stream) => {
-      if (session !== current) stream.getTracks().forEach((track) => track.stop());
-    }, () => {});
-    const stream = await withTimeout(requestedStream, 4000, "Chrome ยังรับเสียงจากแท็บนี้ไม่ได้");
-    if (session !== current) {
-      stream.getTracks().forEach((track) => track.stop());
-      await browserSession?.close();
-      return status();
-    }
-    current.stream = stream;
-    stream.getAudioTracks().forEach((track) => {
-      track.addEventListener("ended", () => stop(current), { once: true });
-    });
     if (socket) {
       socket.addEventListener("close", () => stop(current, "โปรแกรมเสียงถูกปิด เปิดใหม่แล้วลองอีกครั้ง"), { once: true });
       if (socket.readyState !== WebSocket.OPEN) throw new Error("โปรแกรมเสียงตัดการเชื่อมต่อ");
@@ -267,7 +269,6 @@ async function start(streamId, tabId, syncVideo, requestedMode, inlineVideo, eng
     current.context = context;
     await context.audioWorklet.addModule(chrome.runtime.getURL("live-mixer.js"));
     if (session !== current) {
-      await browserSession?.close();
       return status();
     }
 
@@ -326,6 +327,7 @@ async function start(streamId, tabId, syncVideo, requestedMode, inlineVideo, eng
         onPerformance: (ms) => { current.performance?.add(ms); },
         onError: (err) => stop(current, "เอนจิน AI ในเบราว์เซอร์หยุดทำงาน: " + (err?.message || err)),
       });
+      current.browserSession = null; // Ownership transfers to the adapter.
     }
 
     let lastDiagnostic = 0;

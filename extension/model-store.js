@@ -23,7 +23,7 @@
       label: 'แยกเครื่องดนตรี 6 แทร็ก (HT-Demucs Core)',
       sizeMB: 111,
       url: null, // User imports local .runtime/demucs/htdemucs_6s_core.onnx once, or configures a hosted URL.
-      sha256: null,
+      sha256: '94554f47ec046069278be7c5ac4bcdbd1b46ff07b709c835ce4e66d51096a6ca',
       credit: 'Meta Research HT-Demucs 6s (MIT License)',
     },
   };
@@ -72,7 +72,7 @@
 
   async function getModel(id) {
     const rec = await withStore('readonly', (s) => s.get(id));
-    if (!rec || !rec.bytes) return null;
+    if (!rec || !rec.bytes || (CATALOG[id]?.sha256 && rec.sha256 !== CATALOG[id].sha256)) return null;
     const bytes = rec.bytes instanceof Uint8Array ? rec.bytes : new Uint8Array(rec.bytes);
     return { id: rec.id, bytes, size: bytes.byteLength, sha256: rec.sha256, savedAt: rec.savedAt, source: rec.source };
   }
@@ -84,7 +84,7 @@
       const found = all.find((r) => r.id === key);
       map[key] = {
         ...CATALOG[key],
-        installed: !!(found && found.bytes),
+        installed: !!(found && found.bytes && (!CATALOG[key].sha256 || found.sha256 === CATALOG[key].sha256)),
         sizeBytes: found?.bytes?.byteLength || 0,
         savedAt: found?.savedAt || null,
         source: found?.source || null,
@@ -147,8 +147,12 @@
 
   async function importModelFile(id, file) {
     if (!file || file.size < 1024 * 1024) throw new Error('ไฟล์โมเดลมีขนาดเล็กผิดปกติ');
+    const spec = CATALOG[id];
+    if (!spec?.sha256) throw new Error('ไม่รู้จักโมเดลที่เลือก');
     const bytes = new Uint8Array(await file.arrayBuffer());
-    return saveModel(id, bytes, { source: file.name || 'file' });
+    const hash = await sha256Hex(bytes);
+    if (hash !== spec.sha256) throw new Error('ตรวจสอบโมเดลไม่ผ่าน ไฟล์ไม่ตรงรุ่นหรือดาวน์โหลดไม่ครบ กรุณาดาวน์โหลดใหม่');
+    return saveModel(id, bytes, { sha256: hash, source: file.name || 'file' });
   }
 
   return {
