@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Karaoke Live — AI Vocal & Stem Mixer",
   "short_name": "Karaoke Live",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "minimum_chrome_version": "116",
   "description": "ตัดเสียงร้องคาราโอเกะสดและแยกเครื่องดนตรี 6 แทร็กบนเบราว์เซอร์ หรือแยกไฟล์เพลงออฟไลน์ ฟรี ทำงานบนเครื่อง 100%",
   "icons": {

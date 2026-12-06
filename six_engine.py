@@ -334,6 +334,23 @@ class SixModel:
                     providers=[('DmlExecutionProvider', {'device_id': self._dml_device_id}), 'CPUExecutionProvider'],
                 )
 
+    def warm_for_live(self):
+        """Warm a re-created GPU session before accepting a real-time stream."""
+        self.ensure_loaded()
+        if not self._core:
+            return
+        ok, reason, warm_s = self._self_test_current_backend()
+        if not ok:
+            raise RuntimeError('ตรวจสอบโมเดล 6 แทร็กไม่ผ่าน: ' + reason)
+        if self.backend_name.startswith('dml:') and warm_s < 1.0:
+            self.left_packets, self.step_packets = FAST_LEFT_PACKETS, FAST_STEP_PACKETS
+            self.recommended_delay_ms = 5500
+        else:
+            self.left_packets, self.step_packets = EDGE_PACKETS, STEP_PACKETS
+            self.recommended_delay_ms = 10500 if warm_s < 2.6 else 14000
+        self.left_pad_start = True
+        self.deadline_ms = round(self.step_packets * PACKET_FRAMES * 1000 / 44100)
+
     def _fallback_to_cpu_runtime(self, reason):
         print(f'Six-stem backend {self.backend_name} runtime error ({reason}); switching to CPU.', flush=True)
         self._dml_device_id = None
@@ -372,6 +389,17 @@ async def serve_six(model, port=46239):
             await socket.close(1013, 'Another tab is using the mixer')
             return
         active = True
+        if hasattr(model, 'warm_for_live'):
+            try:
+                await socket.send('loading:six')
+                await asyncio.to_thread(model.warm_for_live)
+            except Exception as error:
+                print(f'Six-stem warmup failed: {error}', flush=True)
+                await socket.close(1011, 'เตรียมโมเดล 6 แทร็กไม่สำเร็จ')
+                if hasattr(model, 'release_idle'):
+                    model.release_idle()
+                active = False
+                return
         left_packets = int(getattr(model, 'left_packets', EDGE_PACKETS))
         step_packets = int(getattr(model, 'step_packets', STEP_PACKETS))
         left_pad_start = bool(getattr(model, 'left_pad_start', False))
@@ -428,7 +456,6 @@ async def serve_six(model, port=46239):
                 queue.task_done()
 
         task = asyncio.create_task(worker())
-        preload = asyncio.create_task(asyncio.to_thread(model.ensure_loaded)) if hasattr(model, 'ensure_loaded') else None
         try:
             await socket.send('ready:six')
             delay_ms = int(getattr(model, 'recommended_delay_ms', 14000))
@@ -472,11 +499,6 @@ async def serve_six(model, port=46239):
         except ConnectionClosed:
             pass
         finally:
-            if preload is not None:
-                try:
-                    await preload
-                except Exception:
-                    pass
             task.cancel()
             try:
                 await task

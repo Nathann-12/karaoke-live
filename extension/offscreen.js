@@ -77,16 +77,23 @@ function connect(current, url, timeoutMs = 2500) {
     const socket = new WebSocket(url);
     socket.binaryType = "arraybuffer";
     current.socket = socket;
-    const timer = setTimeout(onClose, timeoutMs);
-    function onClose() {
+    let timer = setTimeout(onClose, timeoutMs);
+    function onClose(event) {
       clearTimeout(timer);
       try { socket.close(); } catch {}
       if (current.socket === socket) current.socket = undefined;
-      reject(new Error("เปิด Start Karaoke.cmd แล้วลองอีกครั้ง"));
+      reject(new Error(event?.reason || "เปิด Start Karaoke.cmd แล้วลองอีกครั้ง"));
     }
     socket.addEventListener("close", onClose, { once: true });
-    socket.addEventListener("message", ({ data }) => {
+    function onMessage({ data }) {
+      if (data === "loading:six") {
+        current.setupMessage = "กำลังเตรียมโมเดล 6 แทร็ก อาจใช้เวลาสักครู่…";
+        clearTimeout(timer);
+        timer = setTimeout(onClose, 120000);
+        return;
+      }
       if (!["ready", "ready:hd", "ready:six"].includes(data)) return onClose();
+      socket.removeEventListener("message", onMessage);
       current.mode = data === "ready:six" ? "six" : data === "ready:hd" ? "hd" : "standard";
       current.delayMs = current.mode === "six" ? 14000 : current.mode === "hd" ? 2500 : 87;
       current.engineBackend = "local";
@@ -118,7 +125,8 @@ function connect(current, url, timeoutMs = 2500) {
         }
       }
       socket.addEventListener("message", onConfig);
-    }, { once: true });
+    }
+    socket.addEventListener("message", onMessage);
   });
 }
 
@@ -261,7 +269,9 @@ async function start(streamId, tabId, syncVideo, requestedMode, inlineVideo, eng
     current.syncVideo = syncVideo;
     current.inlineVideo = inlineVideo;
     if (socket) {
-      socket.addEventListener("close", () => stop(current, "โปรแกรมเสียงถูกปิด เปิดใหม่แล้วลองอีกครั้ง"), { once: true });
+      socket.addEventListener("close", (event) => stop(current, event.reason === "CPU cannot keep up"
+        ? "เครื่องประมวลผล 6 แทร็กไม่ทัน ลองปิดโปรแกรมอื่นหรือใช้โหมด HD"
+        : "โปรแกรมเสียงถูกปิด เปิดใหม่แล้วลองอีกครั้ง"), { once: true });
       if (socket.readyState !== WebSocket.OPEN) throw new Error("โปรแกรมเสียงตัดการเชื่อมต่อ");
     }
 
