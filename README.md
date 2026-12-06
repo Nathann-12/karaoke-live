@@ -13,7 +13,7 @@
 
 ## ติดตั้งครั้งแรก — ทำครั้งเดียว
 
-1. ไปที่หน้า [ดาวน์โหลด Karaoke Live](https://github.com/Nathann-12/karaoke-live/releases/latest)
+1. ไปที่หน้า [ดาวน์โหลด Karaoke Live รุ่นทดลอง](https://github.com/Nathann-12/karaoke-live/releases/tag/v1.0.0-beta.1)
 2. ในหัวข้อ **Assets** กดไฟล์ **`karaoke-live.zip`** เพื่อดาวน์โหลด
 3. เปิดโฟลเดอร์ดาวน์โหลด คลิกขวาไฟล์ `karaoke-live.zip` → **Extract All… / แยกทั้งหมด** → กดแยกไฟล์ จำตำแหน่งโฟลเดอร์ที่แยกไว้
 4. เปิด Edge พิมพ์ `edge://extensions` ในช่องที่อยู่แล้วกด Enter ถ้าใช้ Chrome ให้พิมพ์ `chrome://extensions` แทน
@@ -38,7 +38,7 @@
 
 โหมด 6 แทร็กต้องดาวน์โหลดโมเดลเพิ่ม **ครั้งแรกครั้งเดียว**:
 
-1. ไปที่ [หน้าดาวน์โหลด](https://github.com/Nathann-12/karaoke-live/releases/latest) และใน **Assets** กด **`karaoke-6-stem-model.zip`** (ดาวน์โหลดประมาณ 61 MB; หลังแยกไฟล์ประมาณ 105 MB)
+1. ไปที่ [หน้าดาวน์โหลดรุ่นทดลอง](https://github.com/Nathann-12/karaoke-live/releases/tag/v1.0.0-beta.1) และใน **Assets** กด **`karaoke-6-stem-model.zip`** (ดาวน์โหลดประมาณ 61 MB; หลังแยกไฟล์ประมาณ 105 MB)
 2. คลิกขวาไฟล์ ZIP ที่ดาวน์โหลด → **Extract All… / แยกทั้งหมด** จะได้ไฟล์ `htdemucs_6s_core.onnx`
 3. คลิกไอคอน Karaoke Live แล้วกด **แยกไฟล์เพลงในเครื่อง (.mp3 / .wav)** ที่ด้านล่าง
 4. ในหน้าที่เปิดขึ้น เลือก **แยก 6 แทร็ก** → กด **เลือกไฟล์โมเดล (.onnx)** → เลือก `htdemucs_6s_core.onnx` ที่เพิ่งแยกไฟล์ รอจนบันทึกเสร็จ
