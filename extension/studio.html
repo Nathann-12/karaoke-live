@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>คาราโอเกะสด — แยกเสียงจากไฟล์เพลง</title>
+  <link rel="stylesheet" href="studio.css">
+  <script src="dsp.js" defer></script>
+  <script src="model-store.js" defer></script>
+  <script src="browser-engine.js" defer></script>
+  <script src="studio.js" defer></script>
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+        <div>
+          <h1>แยกเสียงจากไฟล์เพลง</h1>
+          <p class="subtitle">แยกเสียงร้องหรือเครื่องดนตรี 6 แทร็กบนเครื่องของคุณ 100% · ไม่ต้องอัปโหลดไฟล์</p>
+        </div>
+      </div>
+    </header>
+
+    <section class="card upload-card">
+      <div class="mode-row">
+        <span class="field-label">เลือกรูปแบบการแยกเสียง</span>
+        <div class="segmented" role="radiogroup" aria-label="โหมดแยกเสียง">
+          <button type="button" class="seg-btn" data-mode="hd" role="radio" aria-checked="true">
+            <span class="seg-title">ร้องคาราโอเกะ HD</span>
+            <span class="seg-sub">แยกเสียงร้อง + ดนตรีรวม</span>
+          </button>
+          <button type="button" class="seg-btn" data-mode="six" role="radio" aria-checked="false">
+            <span class="seg-title">แยก 6 แทร็ก</span>
+            <span class="seg-sub">กลอง · เบส · ร้อง · กีตาร์ · เปียโน · อื่น ๆ</span>
+          </button>
+        </div>
+      </div>
+
+      <div id="sixSetupBanner" class="inline-notice" hidden>
+        <div class="notice-copy">
+          <strong>โหมด 6 แทร็กต้องเลือกไฟล์โมเดลครั้งแรกครั้งเดียว</strong>
+          <span id="sixNoticeText">เลือกไฟล์ htdemucs_6s_core.onnx เพื่อบันทึกไว้ใช้งานครั้งถัดไปโดยอัตโนมัติ</span>
+        </div>
+        <label class="btn-ghost file-btn">
+          เลือกไฟล์โมเดล (.onnx)
+          <input type="file" id="importSix" accept=".onnx" hidden>
+        </label>
+      </div>
+
+      <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="เลือกหรือวางไฟล์เพลง">
+        <input type="file" id="audioFile" accept="audio/*,video/mp4,video/webm" hidden>
+        <div class="drop-icon" aria-hidden="true">
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M9 18V5l12-2v13"></path>
+            <circle cx="6" cy="18" r="3"></circle>
+            <circle cx="18" cy="16" r="3"></circle>
+          </svg>
+        </div>
+        <p id="fileLabel" class="drop-title">ลากไฟล์เพลงมาวางที่นี่ หรือคลิกเพื่อเลือกไฟล์</p>
+        <p id="fileHint" class="drop-hint">รองรับ MP3, WAV, FLAC, M4A, MP4 (แนะนำยาวไม่เกิน 15 นาที)</p>
+      </div>
+
+      <div class="sep-bar">
+        <button type="button" id="separateBtn" class="btn-primary cta-lg" disabled>เริ่มแยกเสียง</button>
+        <button type="button" id="cancelBtn" class="btn-danger" hidden>ยกเลิก</button>
+        <span id="sepStatus" class="sep-status" role="status"></span>
+      </div>
+
+      <div id="progressWrap" class="progress-wrap" hidden>
+        <div id="progressFill" class="progress-fill"></div>
+      </div>
+    </section>
+
+    <section class="card player-card" id="playerCard" hidden>
+      <div class="card-head">
+        <div>
+          <h2 id="songTitle">มิกเซอร์แยกแทร็ก</h2>
+          <p class="card-sub">กรอหรือปรับเสียงได้ทันทีแบบไม่มีดีเลย์</p>
+        </div>
+        <div class="head-actions">
+          <div class="presets">
+            <button type="button" id="presetKaraoke" class="chip">คาราโอเกะ</button>
+            <button type="button" id="presetVocals" class="chip">เสียงร้องล้วน</button>
+            <button type="button" id="presetAll" class="chip">เสียงเดิม</button>
+          </div>
+          <button type="button" id="exportWav" class="btn-primary">บันทึกไฟล์ WAV</button>
+        </div>
+      </div>
+
+      <div class="transport">
+        <button type="button" id="playPause" class="btn-primary play-btn">เล่น</button>
+        <span id="timeNow" class="time">0:00</span>
+        <input type="range" id="seekBar" min="0" max="1000" value="0" step="1">
+        <span id="timeDur" class="time">0:00</span>
+      </div>
+
+      <div class="ab-row">
+        <span class="ab-label">วนซ้อมท่อน (A–B)</span>
+        <button type="button" id="setA" class="chip">ตั้งจุด A</button>
+        <button type="button" id="setB" class="chip">ตั้งจุด B</button>
+        <button type="button" id="clearAB" class="chip">ล้างลูป</button>
+        <span id="abInfo" class="ab-info"></span>
+      </div>
+
+      <div id="stemList" class="stem-list"></div>
+    </section>
+
+    <details class="about-footer">
+      <summary>เกี่ยวกับโปรแกรมและเครดิตโมเดล</summary>
+      <div class="about-body">
+        <ul>
+          <li><strong>โหมดคาราโอเกะ HD:</strong> Ultimate Vocal Remover (Anjok07, aufr33) · MDX-Net (KUIELab / Woosung Choi)</li>
+          <li><strong>โหมดแยก 6 แทร็ก:</strong> Meta Research <em>HT-Demucs 6s</em> (MIT License)</li>
+          <li><strong>ระบบประมวลผลบนเครื่อง:</strong> ONNX Runtime Web (WebGPU / WebAssembly, MIT License)</li>
+        </ul>
+        <div class="cache-tools">
+          <span id="cacheSummary" class="muted"></span>
+          <button type="button" id="clearModelsBtn" class="text-btn" hidden>ล้างแคชโมเดลที่บันทึกไว้</button>
+        </div>
+      </div>
+    </details>
+  </main>
+</body>
+</html>

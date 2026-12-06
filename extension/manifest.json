@@ -1,0 +1,31 @@
+{
+  "manifest_version": 3,
+  "name": "Karaoke Live — AI Vocal & Stem Mixer",
+  "short_name": "Karaoke Live",
+  "version": "1.0.0",
+  "minimum_chrome_version": "116",
+  "description": "ตัดเสียงร้องคาราโอเกะสดและแยกเครื่องดนตรี 6 แทร็กบนเบราว์เซอร์ หรือแยกไฟล์เพลงออฟไลน์ ฟรี ทำงานบนเครื่อง 100%",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsvE7kfC10Rhtrzxiqb5OltTyw+WaJwFYYsk4AyNZIj31rYMyvKp4m4PLURlBXQXCwadnNetrglKNWHkvdfP2OsjBLf91kRT3xLLgWOdGoSBQSKOuJhBNtYSfyCAhPczE1AGHF9vD+sOeZLUgd7XhrUDR8HQMvaAddVwMxISiqwhFwWuf7jXRvuk4Y9C/RhRmfbiOWEq+nFqa6ra+K4akyP859aO8jKvtEz8frvFu9AL5/xPCdOS+VucFg8zfgWvO5KBJey3TKhknAKyNZfXae7NVH0a5ttB7muIl0dqMYojnzDgcGHastQuqgVxNCvkC9yVIGFOGkreuiiHJG/L7BwIDAQAB",
+  "permissions": ["activeTab", "tabCapture", "offscreen", "scripting"],
+  "host_permissions": ["https://www.youtube.com/*"],
+  "background": { "service_worker": "background.js" },
+  "action": {
+    "default_title": "คาราโอเกะสด",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'; connect-src ws://127.0.0.1:46237 ws://127.0.0.1:46238 ws://127.0.0.1:46239 https://huggingface.co https://*.huggingface.co https://*.hf.co blob: data:"
+  }
+}

@@ -1,0 +1,13 @@
+const assert = require('node:assert/strict');
+const { AudioTransport } = require('./extension/audio-transport.js');
+const sent = [];
+let failed = false;
+const socket = { readyState: 1, bufferedAmount: 0, send(packet) { sent.push(packet); } };
+const transport = new AudioTransport(socket, () => { failed = true; });
+for (let n = 0; n < 30; n++) transport.send(n);
+assert.deepEqual(sent, Array.from({ length: 30 }, (_, n) => n), 'bursts must not discard audio');
+socket.bufferedAmount = 600000;
+assert.equal(transport.send(30), false);
+assert.equal(failed, true, 'a blocked connection must fail visibly');
+assert.equal(sent.length, 30);
+console.log('Audio transport burst and backpressure: OK');

@@ -1,0 +1,2 @@
+@echo off
+powershell -NoProfile -Command "$listener = Get-NetTCPConnection -LocalPort 46239 -State Listen -ErrorAction SilentlyContinue; foreach ($item in $listener) { $p = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $item.OwningProcess); if ($p.Name -match '^python(w)?\.exe$' -and $p.CommandLine -match 'six_engine\.py') { Stop-Process -Id $p.ProcessId; Write-Host 'Six-stem mixer stopped.' } }"

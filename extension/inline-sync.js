@@ -1,0 +1,1074 @@
+// Executed in the user's selected YouTube tab. Frames stay in this page's memory.
+(() => {
+  if (globalThis.__karaokeInlineSync) return;
+
+  const STORAGE_KEY = 'karaoke_inline_sync_offset_ms_v1';
+  // Net capture-to-display offset: tabCapture (~45ms) minus canvas DWM scanout (~35ms) ≈ +10ms (puts eyes/ears in ITU 0..+45ms sweet spot).
+  const DEFAULT_CAPTURE_LATENCY_MS = 10;
+  const PRESENT_LEAD_MS = 16;
+  const OFFSET_MIN_MS = -3000;
+  const OFFSET_MAX_MS = 3000;
+  const STEP_MS = 50;
+  const LARGE_STEP_MS = 200;
+  const TARGET_FRAME_INTERVAL_MS = 25; // keeps 24/25/30 fps full-rate without VSync jitter drops, halves 60 fps to 30 fps
+  const DECODE_LOOKAHEAD_MS = 280;
+  const RETAIN_EXTRA_MS = 3500;
+  const STALE_JUMP_MS = 1800;
+
+  let state;
+
+  function clamp(value, min, max) {
+    return Math.max(min, Math.min(max, value));
+  }
+
+  function loadSavedOffset() {
+    try {
+      const raw = globalThis.localStorage?.getItem(STORAGE_KEY);
+      if (raw == null) return 0;
+      const n = Number(raw);
+      return Number.isFinite(n) ? clamp(Math.round(n / STEP_MS) * STEP_MS, OFFSET_MIN_MS, OFFSET_MAX_MS) : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  function saveOffset(ms) {
+    try {
+      globalThis.localStorage?.setItem(STORAGE_KEY, String(Math.round(ms)));
+    } catch {}
+  }
+
+  function computeEffectiveDelay(baseDelayMs, audioLatencyMs, captureLatencyMs, userOffsetMs) {
+    return Math.max(200, Math.round(baseDelayMs + (audioLatencyMs || 0) + (captureLatencyMs || 0) + (userOffsetMs || 0)));
+  }
+
+  function findKeyframeIndex(queue, targetTsMs) {
+    let best = -1;
+    for (let i = 0; i < queue.length; i++) {
+      const item = queue[i];
+      if (item.tsMs > targetTsMs) break;
+      if (item.keyFrame) best = i;
+    }
+    if (best !== -1) return best;
+    for (let i = 0; i < queue.length; i++) {
+      if (queue[i].keyFrame) return i;
+    }
+    return 0;
+  }
+
+  function lookupCaption(captionQueue, tsMs) {
+    let text = '';
+    for (let i = 0; i < captionQueue.length; i++) {
+      if (captionQueue[i].tsMs <= tsMs + 250) text = captionQueue[i].words;
+      else break;
+    }
+    return text;
+  }
+
+  function pruneCaptionQueue(captionQueue, cutoffTsMs) {
+    while (captionQueue.length > 1 && captionQueue[1].tsMs < cutoffTsMs) {
+      captionQueue.shift();
+    }
+  }
+
+  function pruneEncodedQueue(queue, feedIdx, cutoffTsMs) {
+    let drop = 0;
+    while (drop < feedIdx && drop < queue.length && queue[drop].tsMs < cutoffTsMs) {
+      drop++;
+    }
+    if (drop > 0) {
+      queue.splice(0, drop);
+      feedIdx -= drop;
+    }
+    return feedIdx;
+  }
+
+  function metrics(event, extra = {}) {
+    try { chrome.runtime.sendMessage?.({ target: 'audio', type: 'video-metrics', event, ...extra })?.catch(() => {}); } catch {}
+  }
+
+  function sendTransport(action, seeking = false) {
+    try { chrome.runtime.sendMessage?.({ target: 'audio', type: 'transport', action, seeking })?.catch(() => {}); } catch {}
+  }
+
+  function getVideoId() {
+    try {
+      const u = new URL(location.href);
+      return u.searchParams.get('v') || u.pathname || 'page';
+    } catch {
+      return 'page';
+    }
+  }
+
+  function sendMediaClock(video) {
+    if (!video || !Number.isFinite(video.currentTime)) return;
+    try {
+      chrome.runtime.sendMessage?.({
+        target: 'audio',
+        type: 'media-clock',
+        videoId: getVideoId(),
+        mediaTimeSec: video.currentTime,
+        playbackRate: video.playbackRate || 1,
+      })?.catch(() => {});
+    } catch {}
+  }
+
+  function sendCacheSync(video) {
+    if (!video || !Number.isFinite(video.currentTime)) return;
+    try {
+      chrome.runtime.sendMessage?.({
+        target: 'audio',
+        type: 'cache-sync',
+        mediaTimeSec: video.currentTime,
+      })?.catch(() => {});
+    } catch {}
+  }
+
+  async function checkSeekCache(video) {
+    if (!video || !Number.isFinite(video.currentTime) || video.playbackRate !== 1) return { cached: false };
+    try {
+      const res = await chrome.runtime.sendMessage?.({
+        target: 'audio',
+        type: 'seek-check',
+        videoId: getVideoId(),
+        targetTimeSec: video.currentTime,
+        paused: !!video.paused,
+      });
+      return res && res.cached ? res : { cached: false };
+    } catch {
+      return { cached: false };
+    }
+  }
+
+  function readYouTubeCaption(player) {
+    const segs = player.querySelectorAll('.ytp-caption-window-container .ytp-caption-segment');
+    if (!segs.length) return '';
+    let out = '';
+    for (let i = 0; i < segs.length; i++) {
+      if (i > 0) out += ' ';
+      out += segs[i].textContent || '';
+    }
+    return out.trim();
+  }
+
+  function fitEvenDimensions(vw, vh, maxW, maxH) {
+    const scale = Math.min(1, maxW / vw, maxH / vh);
+    const w = Math.max(2, Math.round(vw * scale) & ~1);
+    const h = Math.max(2, Math.round(vh * scale) & ~1);
+    return [w, h];
+  }
+
+  async function probeWebCodecsConfig(width, height) {
+    if (typeof VideoEncoder === 'undefined' || typeof VideoDecoder === 'undefined' || typeof VideoFrame === 'undefined') {
+      return null;
+    }
+    const candidates = [
+      { codec: 'vp8', bitrate: 1_600_000 },
+      { codec: 'avc1.42001f', bitrate: 1_600_000, avc: { format: 'annexb' } },
+      { codec: 'vp09.00.10.08', bitrate: 1_400_000 },
+    ];
+    for (const c of candidates) {
+      const cfg = {
+        codec: c.codec,
+        width,
+        height,
+        bitrate: c.bitrate,
+        framerate: 30,
+        latencyMode: 'realtime',
+        ...(c.avc ? { avc: c.avc } : {}),
+      };
+      try {
+        const sup = await VideoEncoder.isConfigSupported(cfg);
+        if (sup?.supported) return cfg;
+      } catch {}
+    }
+    return null;
+  }
+
+  function stop(resumeAudio = true) {
+    if (!state) return;
+    const old = state;
+    state = undefined;
+    old.stopped = true;
+    if (old.rafId) cancelAnimationFrame(old.rafId);
+    if (old.rvfcId != null && typeof old.video?.cancelVideoFrameCallback === 'function') {
+      try { old.video.cancelVideoFrameCallback(old.rvfcId); } catch {}
+    }
+    if (old.fallbackTimer) clearInterval(old.fallbackTimer);
+    if (old.clockTimer) clearInterval(old.clockTimer);
+    if (old.seekResumeTimer) clearTimeout(old.seekResumeTimer);
+    for (const [target, ev, fn] of old.listeners) {
+      target.removeEventListener(ev, fn);
+    }
+    if (resumeAudio) sendTransport('resume');
+    try { old.engine?.close(); } catch {}
+    old.player?.classList.remove('karaoke-inline-active', 'karaoke-cache-native');
+    old.layer?.remove();
+    old.style?.remove();
+    if (!old.transportOnly) metrics('video_stopped');
+  }
+
+  function createWebCodecsEngine(current, width, height, codecConfig) {
+    const encodedQueue = [];
+    const decodedQueue = [];
+    const captionQueue = [];
+    const captureCanvas = typeof OffscreenCanvas !== 'undefined'
+      ? new OffscreenCanvas(width, height)
+      : Object.assign(document.createElement('canvas'), { width, height });
+    const captureCtx = captureCanvas.getContext('2d', { alpha: false });
+
+    let feedIdx = 0;
+    let decoderHasKey = false;
+    let encodedCount = 0;
+    let lastCaptureMs = -1e9;
+    let forceKeyFrame = true;
+    let epoch = 0;
+    let closed = false;
+    let failed = false;
+
+    const decoder = new VideoDecoder({
+      output: (frame) => {
+        if (closed) { frame.close(); return; }
+        decodedQueue.push({ tsMs: frame.timestamp / 1000, frame, epoch });
+      },
+      error: (err) => {
+        if (closed) return;
+        failed = true;
+        current.onEngineError('WebCodecs decoder error: ' + err.message);
+      },
+    });
+    decoder.configure({ codec: codecConfig.codec, optimizeForLatency: true });
+
+    const encoder = new VideoEncoder({
+      output: (chunk) => {
+        if (closed) return;
+        const data = new Uint8Array(chunk.byteLength);
+        chunk.copyTo(data);
+        encodedQueue.push({
+          tsMs: chunk.timestamp / 1000,
+          keyFrame: chunk.type === 'key',
+          type: chunk.type,
+          data,
+        });
+      },
+      error: (err) => {
+        if (closed) return;
+        failed = true;
+        current.onEngineError('WebCodecs encoder error: ' + err.message);
+      },
+    });
+    encoder.configure(codecConfig);
+
+    function flushDecoded() {
+      while (decodedQueue.length) decodedQueue.shift().frame.close();
+    }
+
+    function seekDecoderTo(targetTsMs) {
+      if (closed || failed || !encodedQueue.length) return;
+      flushDecoded();
+      try {
+        decoder.reset();
+        decoder.configure({ codec: codecConfig.codec, optimizeForLatency: true });
+      } catch {
+        return;
+      }
+      feedIdx = findKeyframeIndex(encodedQueue, targetTsMs);
+      decoderHasKey = false;
+    }
+
+    return {
+      mode: 'webcodecs',
+      width,
+      height,
+      capture(video, tsMs, words) {
+        if (closed || failed || !video.videoWidth || !video.videoHeight) return;
+        const gap = tsMs - lastCaptureMs;
+        if (gap < TARGET_FRAME_INTERVAL_MS) return;
+        if (encoder.state !== 'configured' || encoder.encodeQueueSize >= 8) return;
+        if (gap > 500) forceKeyFrame = true;
+        lastCaptureMs = tsMs;
+
+        captureCtx.drawImage(video, 0, 0, width, height);
+        const vf = new VideoFrame(captureCanvas, { timestamp: Math.round(tsMs * 1000) });
+        const keyFrame = forceKeyFrame || (encodedCount % 15 === 0);
+        forceKeyFrame = false;
+        try {
+          encoder.encode(vf, { keyFrame });
+          encodedCount++;
+          if (!captionQueue.length || captionQueue[captionQueue.length - 1].words !== words) {
+            captionQueue.push({ tsMs, words });
+          }
+        } catch (err) {
+          failed = true;
+          current.onEngineError('WebCodecs encode throw: ' + err.message);
+        } finally {
+          vf.close();
+        }
+      },
+      requestKeyFrame() {
+        forceKeyFrame = true;
+      },
+      reset() {
+        if (closed) return;
+        epoch++;
+        flushDecoded();
+        encodedQueue.length = 0;
+        captionQueue.length = 0;
+        feedIdx = 0;
+        decoderHasKey = false;
+        encodedCount = 0;
+        lastCaptureMs = -1e9;
+        forceKeyFrame = true;
+        try {
+          if (encoder.state !== 'closed') {
+            encoder.reset();
+            encoder.configure(codecConfig);
+          }
+        } catch {}
+        try {
+          if (decoder.state !== 'closed') {
+            decoder.reset();
+            decoder.configure({ codec: codecConfig.codec, optimizeForLatency: true });
+          }
+        } catch {}
+      },
+      onDelayChanged(now, effectiveDelayMs) {
+        seekDecoderTo(now - effectiveDelayMs);
+      },
+      present(now, effectiveDelayMs, canvas, ctx) {
+        if (closed || failed) return null;
+        const targetTsMs = now - effectiveDelayMs;
+
+        // If tab was hidden or stalled far behind, jump cleanly to the latest keyframe instead of fast-forwarding.
+        if (feedIdx < encodedQueue.length && encodedQueue[feedIdx].tsMs < targetTsMs - STALE_JUMP_MS) {
+          seekDecoderTo(targetTsMs);
+        }
+
+        const decodeHorizon = targetTsMs + DECODE_LOOKAHEAD_MS;
+        while (feedIdx < encodedQueue.length && encodedQueue[feedIdx].tsMs <= decodeHorizon) {
+          const item = encodedQueue[feedIdx];
+          if (!decoderHasKey) {
+            if (!item.keyFrame) { feedIdx++; continue; }
+            decoderHasKey = true;
+          }
+          if (decoder.state !== 'configured' || decoder.decodeQueueSize >= 12) break;
+          try {
+            decoder.decode(new EncodedVideoChunk({
+              type: item.type,
+              timestamp: Math.round(item.tsMs * 1000),
+              data: item.data,
+            }));
+          } catch (err) {
+            seekDecoderTo(targetTsMs);
+            break;
+          }
+          feedIdx++;
+        }
+
+        // Retain enough history behind live display to support instant +delay adjustments without losing frames.
+        const maxRetain = current.baseDelay + current.audioLatencyMs + current.captureLatencyMs + OFFSET_MAX_MS + RETAIN_EXTRA_MS;
+        feedIdx = pruneEncodedQueue(encodedQueue, feedIdx, now - maxRetain);
+        pruneCaptionQueue(captionQueue, now - maxRetain);
+
+        let chosen = null;
+        while (decodedQueue.length && decodedQueue[0].tsMs <= targetTsMs + PRESENT_LEAD_MS) {
+          if (chosen) chosen.frame.close();
+          chosen = decodedQueue.shift();
+        }
+        if (!chosen) return null;
+
+        try {
+          if (canvas.width !== width || canvas.height !== height) {
+            canvas.width = width;
+            canvas.height = height;
+          }
+          ctx.drawImage(chosen.frame, 0, 0, width, height);
+          return {
+            tsMs: chosen.tsMs,
+            words: lookupCaption(captionQueue, chosen.tsMs),
+            queueLen: encodedQueue.length,
+          };
+        } finally {
+          chosen.frame.close();
+        }
+      },
+      queueLength() {
+        return encodedQueue.length;
+      },
+      close() {
+        if (closed) return;
+        closed = true;
+        flushDecoded();
+        encodedQueue.length = 0;
+        captionQueue.length = 0;
+        try { encoder.close(); } catch {}
+        try { decoder.close(); } catch {}
+      },
+    };
+  }
+
+  function createBitmapFallbackEngine(current, width, height) {
+    const queue = [];
+    let lastCaptureMs = -1e9;
+    let busy = false;
+    let closed = false;
+
+    return {
+      mode: 'bitmap',
+      width,
+      height,
+      capture(video, tsMs, words) {
+        if (closed || busy || !video.videoWidth || tsMs - lastCaptureMs < 64) return;
+        busy = true;
+        lastCaptureMs = tsMs;
+        createImageBitmap(video, { resizeWidth: width, resizeHeight: height, resizeQuality: 'low' })
+          .then((bitmap) => {
+            if (closed) { bitmap.close(); return; }
+            queue.push({ tsMs, bitmap, words });
+            const maxItems = Math.ceil((current.effectiveDelay() + 2000) / 60);
+            while (queue.length > maxItems) queue.shift().bitmap.close();
+          })
+          .catch((err) => {
+            if (!closed) current.onEngineError('Bitmap capture error: ' + err.message);
+          })
+          .finally(() => { busy = false; });
+      },
+      requestKeyFrame() {},
+      reset() {
+        while (queue.length) queue.shift().bitmap.close();
+        lastCaptureMs = -1e9;
+      },
+      onDelayChanged() {},
+      present(now, effectiveDelayMs, canvas, ctx) {
+        if (closed) return null;
+        const targetTsMs = now - effectiveDelayMs;
+        let chosen = null;
+        while (queue.length && queue[0].tsMs <= targetTsMs + PRESENT_LEAD_MS) {
+          if (chosen) chosen.bitmap.close();
+          chosen = queue.shift();
+        }
+        if (!chosen) return null;
+        try {
+          if (canvas.width !== chosen.bitmap.width || canvas.height !== chosen.bitmap.height) {
+            canvas.width = chosen.bitmap.width;
+            canvas.height = chosen.bitmap.height;
+          }
+          ctx.drawImage(chosen.bitmap, 0, 0);
+          return { tsMs: chosen.tsMs, words: chosen.words, queueLen: queue.length };
+        } finally {
+          chosen.bitmap.close();
+        }
+      },
+      queueLength() {
+        return queue.length;
+      },
+      close() {
+        if (closed) return;
+        closed = true;
+        while (queue.length) queue.shift().bitmap.close();
+      },
+    };
+  }
+
+  function start(delay, options = {}) {
+    stop();
+    const player = document.querySelector('#movie_player');
+    const video = player?.querySelector('video');
+    const container = player?.querySelector('.html5-video-container');
+    if (!player || !video || !container) throw new Error('ไม่พบตัวเล่นวิดีโอ YouTube');
+
+    const style = document.createElement('style');
+    style.textContent = `
+      .karaoke-inline-active .ytp-caption-window-container { visibility:hidden !important; }
+      .karaoke-inline-active.karaoke-cache-native .ytp-caption-window-container { visibility:visible !important; }
+      .karaoke-inline-layer { position:absolute; inset:0; z-index:5; pointer-events:none; background:#000; }
+      .karaoke-inline-layer.karaoke-cache-hit { background:transparent; }
+      .karaoke-inline-layer.karaoke-cache-hit canvas,
+      .karaoke-inline-layer.karaoke-cache-hit .karaoke-inline-caption,
+      .karaoke-inline-layer.karaoke-cache-hit .karaoke-inline-wait { display:none !important; }
+      .karaoke-inline-layer canvas { width:100%; height:100%; object-fit:contain; display:block; }
+      .karaoke-inline-layer [hidden] { display:none !important; }
+      .karaoke-inline-caption { position:absolute; bottom:10%; left:5%; right:5%; text-align:center; color:white;
+        font:600 clamp(16px,2.5vw,34px)/1.3 Arial,sans-serif; text-shadow:0 2px 4px #000; }
+      .karaoke-inline-caption span { background:rgba(0,0,0,.78); padding:2px 6px; white-space:pre-wrap; }
+      .karaoke-inline-wait { position:absolute; inset:0; display:grid; place-items:center; color:white;
+        font:600 16px/1.5 "Leelawadee UI",Tahoma,Arial,sans-serif; background:rgba(0,0,0,.65); text-align:center; padding:16px; }
+      .karaoke-inline-controls { position:absolute; top:12px; right:12px; pointer-events:auto; display:flex;
+        gap:5px; align-items:center; background:rgba(29,25,27,.86); backdrop-filter:blur(8px); color:#f9f5ed;
+        border:1px solid rgba(255,169,119,.35); border-radius:999px; padding:4px 7px;
+        box-shadow:0 6px 18px rgba(0,0,0,.38); font:12px/1.2 "Leelawadee UI","Segoe UI",Tahoma,Arial,sans-serif;
+        opacity:.82; transition:opacity .15s, border-color .15s; }
+      .karaoke-inline-controls:hover { opacity:1; border-color:rgba(255,169,119,.6); }
+      .karaoke-inline-controls button { background:#35292d; color:#f9f5ed; border:0; border-radius:999px;
+        padding:4px 9px; cursor:pointer; font:inherit; font-weight:600; transition:background .14s, color .14s; }
+      .karaoke-inline-controls button:hover { background:#4b383e; color:#ffbe95; }
+      .karaoke-inline-controls .karaoke-offset-btn { background:transparent; color:#ffbe95; font-variant-numeric:tabular-nums; padding:4px 7px; }
+      .karaoke-inline-controls .karaoke-offset-btn:hover { background:rgba(255,169,119,.12); }
+      .karaoke-cache-badge { background:rgba(180,230,175,.16); color:#b4e6af; border:1px solid rgba(180,230,175,.35);
+        border-radius:999px; padding:3px 8px; font-weight:600; }
+    `;
+    document.head.append(style);
+
+    const layer = document.createElement('div');
+    layer.className = 'karaoke-inline-layer';
+    const canvas = document.createElement('canvas');
+    canvas.width = 640;
+    canvas.height = 360;
+    const ctx = canvas.getContext('2d', { alpha: false });
+    const caption = document.createElement('div');
+    caption.className = 'karaoke-inline-caption';
+    const captionText = document.createElement('span');
+    captionText.hidden = true;
+    caption.append(captionText);
+    const waiting = document.createElement('div');
+    waiting.className = 'karaoke-inline-wait';
+    waiting.textContent = 'กำลังซิงก์ภาพกับเสียง…';
+
+    const controls = document.createElement('div');
+    controls.className = 'karaoke-inline-controls';
+    const cacheBadge = document.createElement('span');
+    cacheBadge.className = 'karaoke-cache-badge';
+    cacheBadge.textContent = '⚡ แคช 0 ms';
+    cacheBadge.hidden = true;
+    const earlier = document.createElement('button');
+    earlier.textContent = '−';
+    earlier.title = 'ให้ภาพเร็วขึ้น 50 ms (กด Shift ค้าง = 200 ms)';
+    const label = document.createElement('button');
+    label.className = 'karaoke-offset-btn';
+    label.title = 'คลิกเพื่อรีเซ็ตค่าปรับซิงก์เป็น 0';
+    const later = document.createElement('button');
+    later.textContent = '+';
+    later.title = 'ให้ภาพช้าลง 50 ms (กด Shift ค้าง = 200 ms)';
+    const close = document.createElement('button');
+    close.textContent = '×';
+    close.title = 'ปิดภาพซิงก์';
+    controls.append(cacheBadge, earlier, label, later, close);
+    layer.append(canvas, caption, waiting, controls);
+    container.append(layer);
+    player.classList.add('karaoke-inline-active');
+
+    const audioLatencyMs = Number.isFinite(options.audioLatencyMs) ? Math.max(0, Math.round(options.audioLatencyMs)) : 0;
+    const captureLatencyMs = Number.isFinite(options.captureLatencyMs) ? Math.round(options.captureLatencyMs) : DEFAULT_CAPTURE_LATENCY_MS;
+    const userOffsetMs = loadSavedOffset();
+
+    const current = {
+      player,
+      video,
+      layer,
+      style,
+      baseDelay: delay,
+      audioLatencyMs,
+      captureLatencyMs,
+      userOffsetMs,
+      engine: null,
+      initializing: false,
+      stopped: false,
+      rafId: 0,
+      rvfcId: null,
+      fallbackTimer: null,
+      clockTimer: null,
+      seekResumeTimer: null,
+      listeners: [],
+      rendered: 0,
+      lastCaption: '',
+      metricsAt: performance.now(),
+      pausedAt: null,
+      pausedTotalMs: 0,
+      seeking: false,
+      playingSeenDuringSeek: false,
+      seekSeq: 0,
+      cacheMode: false,
+      cacheEndSec: 0,
+      transportOnly: false,
+      syncNow(rawNow = performance.now()) {
+        if (this.pausedAt !== null) return this.pausedAt - this.pausedTotalMs;
+        return rawNow - this.pausedTotalMs;
+      },
+      freezeClock(rawNow = performance.now()) {
+        if (this.pausedAt === null) this.pausedAt = rawNow;
+      },
+      resumeClock(rawNow = performance.now()) {
+        if (this.pausedAt !== null) {
+          this.pausedTotalMs += Math.max(0, rawNow - this.pausedAt);
+          this.pausedAt = null;
+        }
+      },
+      effectiveDelay() {
+        return computeEffectiveDelay(this.baseDelay, this.audioLatencyMs, this.captureLatencyMs, this.userOffsetMs);
+      },
+      onEngineError(msg) {
+        if (this.stopped || state !== this) return;
+        // If WebCodecs fails at runtime, fall back cleanly to decoupled ImageBitmap instead of killing video sync.
+        if (this.engine?.mode === 'webcodecs') {
+          const w = this.engine.width || 640;
+          const h = this.engine.height || 360;
+          try { this.engine.close(); } catch {}
+          this.engine = createBitmapFallbackEngine(this, w, h);
+          return;
+        }
+        metrics('video_error');
+        stop();
+        const notice = document.createElement('div');
+        notice.textContent = 'ซิงก์ภาพไม่ได้กับวิดีโอนี้ เสียงยังทำงานอยู่';
+        Object.assign(notice.style, {
+          position: 'absolute', top: '12px', left: '12px', zIndex: '100',
+          padding: '8px', color: 'white', background: '#9b3030', borderRadius: '6px',
+        });
+        player.append(notice);
+        setTimeout(() => notice.remove(), 6000);
+      },
+    };
+    state = current;
+
+    const updateLabel = () => {
+      const totalSec = (current.effectiveDelay() / 1000).toFixed(2);
+      const offSign = current.userOffsetMs > 0 ? '+' : '';
+      const offText = current.userOffsetMs === 0 ? '' : ` (${offSign}${current.userOffsetMs}ms)`;
+      label.textContent = `ภาพ ${totalSec} วิ${offText}`;
+    };
+
+    const adjustOffset = (delta) => {
+      current.userOffsetMs = clamp(current.userOffsetMs + delta, OFFSET_MIN_MS, OFFSET_MAX_MS);
+      saveOffset(current.userOffsetMs);
+      updateLabel();
+      current.engine?.onDelayChanged(current.syncNow(), current.effectiveDelay());
+    };
+
+    earlier.onclick = (e) => adjustOffset(-(e.shiftKey ? LARGE_STEP_MS : STEP_MS));
+    later.onclick = (e) => adjustOffset(e.shiftKey ? LARGE_STEP_MS : STEP_MS);
+    label.onclick = () => adjustOffset(-current.userOffsetMs);
+    close.onclick = () => {
+      stop(false);
+      startTransportOnly();
+    };
+    updateLabel();
+
+    const addListener = (target, ev, fn) => {
+      target.addEventListener(ev, fn);
+      current.listeners.push([target, ev, fn]);
+    };
+
+    const enterCacheVisual = (endSec) => {
+      current.cacheMode = true;
+      current.cacheEndSec = endSec || 0;
+      layer.classList.add('karaoke-cache-hit');
+      player.classList.add('karaoke-cache-native');
+      cacheBadge.hidden = false;
+      waiting.hidden = true;
+      current.freezeClock();
+      current.engine?.reset();
+    };
+    const exitCacheVisual = (showWaitText) => {
+      if (!current.cacheMode) return;
+      current.cacheMode = false;
+      current.cacheEndSec = 0;
+      layer.classList.remove('karaoke-cache-hit');
+      player.classList.remove('karaoke-cache-native');
+      cacheBadge.hidden = true;
+      current.engine?.reset();
+      if (showWaitText) {
+        waiting.textContent = showWaitText;
+        waiting.hidden = false;
+      }
+      if (!video.paused) {
+        current.resumeClock();
+        sendMediaClock(video);
+      }
+    };
+    current.onCacheExhausted = () => {
+      if (current.stopped || state !== current) return;
+      exitCacheVisual('กำลังเข้าสู่โหมดแยกเสียงสด…');
+    };
+
+    const onPauseOrWait = () => {
+      if (current.stopped || state !== current) return;
+      current.freezeClock();
+      sendTransport('pause');
+    };
+    const onPlaying = () => {
+      if (current.stopped || state !== current || video.paused) return;
+      if (current.seeking) {
+        current.playingSeenDuringSeek = true;
+        return;
+      }
+      if (current.cacheMode) {
+        sendCacheSync(video);
+        sendTransport('resume');
+        return;
+      }
+      current.resumeClock();
+      current.engine?.requestKeyFrame();
+      sendTransport('resume');
+      sendMediaClock(video);
+    };
+    const onSeeking = () => {
+      if (current.stopped || state !== current) return;
+      if (current.seekResumeTimer) { clearTimeout(current.seekResumeTimer); current.seekResumeTimer = null; }
+      current.seekSeq++;
+      current.seeking = true;
+      current.playingSeenDuringSeek = false;
+      exitCacheVisual(null);
+      current.freezeClock();
+      current.engine?.reset();
+      current.lastCaption = '';
+      captionText.hidden = true;
+      waiting.textContent = 'กำลังปรับไปช่วงเวลาใหม่…';
+      waiting.hidden = false;
+      sendTransport('flush', true);
+    };
+    const onSeeked = () => {
+      if (current.stopped || state !== current) return;
+      if (current.seekResumeTimer) clearTimeout(current.seekResumeTimer);
+      const seq = ++current.seekSeq;
+      checkSeekCache(video).then((res) => {
+        if (current.stopped || state !== current || seq !== current.seekSeq) return;
+        if (res.cached) {
+          current.seeking = false;
+          current.playingSeenDuringSeek = false;
+          enterCacheVisual(res.cachedEndSec);
+          if (!video.paused) sendTransport('resume');
+          return;
+        }
+        // Cache miss: wait briefly (~100ms) for tabCapture's pre-seek audio tail to drain before live capture resumes.
+        current.seekResumeTimer = setTimeout(() => {
+          current.seekResumeTimer = null;
+          if (current.stopped || state !== current || seq !== current.seekSeq) return;
+          const canResume = !video.paused && (video.readyState >= 3 || current.playingSeenDuringSeek);
+          current.seeking = false;
+          current.playingSeenDuringSeek = false;
+          current.engine?.reset();
+          if (canResume) {
+            current.resumeClock();
+            sendTransport('resume');
+            sendMediaClock(video);
+          } else if (video.paused) {
+            waiting.textContent = 'กดเล่นเพื่อเริ่มช่วงเวลาใหม่';
+          }
+        }, 100);
+      });
+    };
+    const onEmptied = () => {
+      if (current.stopped || state !== current) return;
+      if (current.seekResumeTimer) { clearTimeout(current.seekResumeTimer); current.seekResumeTimer = null; }
+      current.seekSeq++;
+      current.seeking = false;
+      current.playingSeenDuringSeek = false;
+      exitCacheVisual(null);
+      current.freezeClock();
+      current.engine?.reset();
+      current.lastCaption = '';
+      captionText.hidden = true;
+      waiting.textContent = 'กำลังรอเพลงใหม่…';
+      waiting.hidden = false;
+      sendTransport('flush', true);
+    };
+
+    let clockTick = 0;
+    current.clockTimer = setInterval(() => {
+      if (current.stopped || state !== current) return;
+      clockTick++;
+      if (current.cacheMode) {
+        if (!video.paused) {
+          sendCacheSync(video);
+          if (current.cacheEndSec > 0 && video.currentTime >= current.cacheEndSec - 0.12) {
+            sendTransport('flush', false);
+            exitCacheVisual('กำลังเข้าสู่โหมดแยกเสียงสด…');
+          }
+        }
+      } else if (!video.paused && !current.seeking && clockTick % 6 === 0) {
+        sendMediaClock(video);
+      }
+    }, 250);
+
+    addListener(video, 'pause', onPauseOrWait);
+    addListener(video, 'waiting', onPauseOrWait);
+    addListener(video, 'playing', onPlaying);
+    addListener(video, 'seeking', onSeeking);
+    addListener(video, 'seeked', onSeeked);
+    addListener(video, 'emptied', onEmptied);
+    addListener(document, 'visibilitychange', () => {
+      if (document.visibilityState === 'visible') current.engine?.requestKeyFrame();
+    });
+    addListener(window, 'pagehide', () => {
+      sendTransport('flush', true);
+    });
+    addListener(window, 'yt-navigate-finish', () => {
+      if (current.stopped || state !== current) return;
+      const nextPlayer = document.querySelector('#movie_player');
+      const nextVideo = nextPlayer?.querySelector('video');
+      const nextContainer = nextPlayer?.querySelector('.html5-video-container');
+      if (nextPlayer && nextVideo && nextContainer) {
+        if (nextVideo !== video || !layer.isConnected) {
+          const base = current.baseDelay;
+          const lat = current.audioLatencyMs;
+          start(base, { audioLatencyMs: lat });
+        }
+      }
+    });
+    if (video.paused) {
+      current.freezeClock();
+      sendTransport('pause');
+    } else {
+      sendMediaClock(video);
+    }
+
+    async function ensureEngine() {
+      if (current.stopped || state !== current || current.initializing || !video.videoWidth || !video.videoHeight) return;
+      const [w, h] = fitEvenDimensions(video.videoWidth, video.videoHeight, 854, 480);
+      if (current.engine && current.engine.width === w && current.engine.height === h) return;
+      current.initializing = true;
+      try {
+        const codecCfg = await probeWebCodecsConfig(w, h);
+        if (current.stopped || state !== current) return;
+        const prev = current.engine;
+        current.engine = codecCfg
+          ? createWebCodecsEngine(current, w, h, codecCfg)
+          : createBitmapFallbackEngine(current, w, h);
+        try { prev?.close(); } catch {}
+      } catch {
+        if (current.stopped || state !== current) return;
+        const prev = current.engine;
+        current.engine = createBitmapFallbackEngine(current, w, h);
+        try { prev?.close(); } catch {}
+      } finally {
+        current.initializing = false;
+      }
+    }
+
+    function captureStep(now, metadata) {
+      if (current.stopped || state !== current) return;
+      if (!current.engine || (video.videoWidth && video.videoHeight &&
+          (fitEvenDimensions(video.videoWidth, video.videoHeight, 854, 480)[0] !== current.engine.width ||
+           fitEvenDimensions(video.videoWidth, video.videoHeight, 854, 480)[1] !== current.engine.height))) {
+        ensureEngine();
+      } else if (!current.seeking && !current.cacheMode && current.pausedAt === null) {
+        const tsMs = current.syncNow(now);
+        current.engine.capture(video, tsMs, readYouTubeCaption(player));
+      }
+      if (typeof video.requestVideoFrameCallback === 'function') {
+        current.rvfcId = video.requestVideoFrameCallback(captureStep);
+      }
+    }
+
+    if (typeof video.requestVideoFrameCallback === 'function') {
+      current.rvfcId = video.requestVideoFrameCallback(captureStep);
+      // Kickstart engine initialization immediately even before first callback arrives.
+      ensureEngine();
+    } else {
+      ensureEngine();
+      current.fallbackTimer = setInterval(() => captureStep(performance.now(), null), 33);
+    }
+
+    function presentLoop(now) {
+      if (current.stopped || state !== current) return;
+      try {
+        if (!layer.isConnected) {
+          const c = document.querySelector('#movie_player .html5-video-container');
+          if (c) c.append(layer);
+        }
+        const effDelay = current.effectiveDelay();
+        if (current.engine && !current.seeking && !current.cacheMode && current.pausedAt === null) {
+          const drawn = current.engine.present(current.syncNow(now), effDelay, canvas, ctx);
+          if (drawn) {
+            if (drawn.words !== current.lastCaption) {
+              current.lastCaption = drawn.words;
+              captionText.textContent = drawn.words;
+              captionText.hidden = !drawn.words;
+            }
+            if (!waiting.hidden) waiting.hidden = true;
+            current.rendered++;
+          }
+        }
+        const elapsed = now - current.metricsAt;
+        if (elapsed >= 3000) {
+          metrics('video', {
+            video_fps: Math.round((current.rendered * 10000) / elapsed) / 10,
+            video_queue: current.engine ? current.engine.queueLength() : 0,
+            delay_ms: effDelay,
+          });
+          current.rendered = 0;
+          current.metricsAt = now;
+        }
+      } catch (err) {
+        current.onEngineError('presentLoop error: ' + err.message);
+      }
+      if (!current.stopped && state === current) {
+        current.rafId = requestAnimationFrame(presentLoop);
+      }
+    }
+    current.rafId = requestAnimationFrame(presentLoop);
+  }
+
+  function startTransportOnly() {
+    stop(false);
+    const video = document.querySelector('#movie_player video') || document.querySelector('video, audio');
+    if (!video) {
+      sendTransport('resume');
+      return;
+    }
+    const current = {
+      video,
+      transportOnly: true,
+      stopped: false,
+      seeking: false,
+      playingSeenDuringSeek: false,
+      seekSeq: 0,
+      cacheMode: false,
+      cacheEndSec: 0,
+      clockTimer: null,
+      seekResumeTimer: null,
+      listeners: [],
+      onCacheExhausted() {
+        this.cacheMode = false;
+        this.cacheEndSec = 0;
+        if (!video.paused) sendMediaClock(video);
+      },
+    };
+    state = current;
+
+    const addListener = (target, ev, fn) => {
+      target.addEventListener(ev, fn);
+      current.listeners.push([target, ev, fn]);
+    };
+    const onPauseOrWait = () => {
+      if (current.stopped || state !== current) return;
+      sendTransport('pause');
+    };
+    const onPlaying = () => {
+      if (current.stopped || state !== current || video.paused) return;
+      if (current.seeking) {
+        current.playingSeenDuringSeek = true;
+        return;
+      }
+      if (current.cacheMode) sendCacheSync(video);
+      sendTransport('resume');
+      if (!current.cacheMode) sendMediaClock(video);
+    };
+    const onSeeking = () => {
+      if (current.stopped || state !== current) return;
+      if (current.seekResumeTimer) { clearTimeout(current.seekResumeTimer); current.seekResumeTimer = null; }
+      current.seekSeq++;
+      current.seeking = true;
+      current.playingSeenDuringSeek = false;
+      current.cacheMode = false;
+      current.cacheEndSec = 0;
+      sendTransport('flush', true);
+    };
+    const onSeeked = () => {
+      if (current.stopped || state !== current) return;
+      if (current.seekResumeTimer) clearTimeout(current.seekResumeTimer);
+      const seq = ++current.seekSeq;
+      checkSeekCache(video).then((res) => {
+        if (current.stopped || state !== current || seq !== current.seekSeq) return;
+        if (res.cached) {
+          current.seeking = false;
+          current.playingSeenDuringSeek = false;
+          current.cacheMode = true;
+          current.cacheEndSec = res.cachedEndSec || 0;
+          if (!video.paused) sendTransport('resume');
+          return;
+        }
+        current.seekResumeTimer = setTimeout(() => {
+          current.seekResumeTimer = null;
+          if (current.stopped || state !== current || seq !== current.seekSeq) return;
+          const canResume = !video.paused && (video.readyState >= 3 || current.playingSeenDuringSeek);
+          current.seeking = false;
+          current.playingSeenDuringSeek = false;
+          if (canResume) {
+            sendTransport('resume');
+            sendMediaClock(video);
+          }
+        }, 100);
+      });
+    };
+    const onEmptied = () => {
+      if (current.stopped || state !== current) return;
+      if (current.seekResumeTimer) { clearTimeout(current.seekResumeTimer); current.seekResumeTimer = null; }
+      current.seekSeq++;
+      current.seeking = false;
+      current.playingSeenDuringSeek = false;
+      current.cacheMode = false;
+      current.cacheEndSec = 0;
+      sendTransport('flush', true);
+    };
+
+    let tick = 0;
+    current.clockTimer = setInterval(() => {
+      if (current.stopped || state !== current) return;
+      tick++;
+      if (current.cacheMode) {
+        if (!video.paused) {
+          sendCacheSync(video);
+          if (current.cacheEndSec > 0 && video.currentTime >= current.cacheEndSec - 0.12) {
+            current.cacheMode = false;
+            current.cacheEndSec = 0;
+            sendTransport('flush', false);
+            sendMediaClock(video);
+          }
+        }
+      } else if (!video.paused && !current.seeking && tick % 6 === 0) {
+        sendMediaClock(video);
+      }
+    }, 250);
+
+    addListener(video, 'pause', onPauseOrWait);
+    addListener(video, 'waiting', onPauseOrWait);
+    addListener(video, 'playing', onPlaying);
+    addListener(video, 'seeking', onSeeking);
+    addListener(video, 'seeked', onSeeked);
+    addListener(video, 'emptied', onEmptied);
+    sendTransport(video.paused ? 'pause' : 'resume');
+    if (!video.paused) sendMediaClock(video);
+  }
+
+  function updateDelay(delayMs, audioLatencyMs) {
+    if (!state || state.transportOnly) return;
+    let changed = false;
+    if (Number.isFinite(delayMs) && delayMs >= 200 && Math.abs(delayMs - state.baseDelay) >= 1) {
+      state.baseDelay = Math.round(delayMs);
+      changed = true;
+    }
+    if (Number.isFinite(audioLatencyMs) && audioLatencyMs >= 0 && Math.abs(audioLatencyMs - state.audioLatencyMs) >= 15) {
+      state.audioLatencyMs = Math.round(audioLatencyMs);
+      changed = true;
+    }
+    if (changed) {
+      const btn = state.layer?.querySelector('.karaoke-offset-btn');
+      if (btn) {
+        const totalSec = (state.effectiveDelay() / 1000).toFixed(2);
+        const offSign = state.userOffsetMs > 0 ? '+' : '';
+        const offText = state.userOffsetMs === 0 ? '' : ` (${offSign}${state.userOffsetMs}ms)`;
+        btn.textContent = `ภาพ ${totalSec} วิ${offText}`;
+      }
+      state.engine?.onDelayChanged(state.syncNow(), state.effectiveDelay());
+    }
+  }
+
+  globalThis.__karaokeInlineSync = {
+    start,
+    startTransportOnly,
+    stop,
+    updateDelay,
+    _math: { computeEffectiveDelay, findKeyframeIndex, lookupCaption, pruneEncodedQueue, fitEvenDimensions },
+  };
+
+  chrome.runtime.onMessage.addListener((message, sender, respond) => {
+    if (sender.id !== chrome.runtime.id || message.target !== 'inline-sync') return;
+    try {
+      if (message.type === 'start') {
+        start(message.delay, { audioLatencyMs: message.audioLatencyMs });
+      } else if (message.type === 'start-transport') {
+        startTransportOnly();
+      } else if (message.type === 'update-delay') {
+        updateDelay(message.delay, message.audioLatencyMs);
+      } else if (message.type === 'cache-exhausted') {
+        state?.onCacheExhausted?.();
+      } else if (message.type === 'stop') {
+        stop();
+      }
+      respond({ ok: true });
+    } catch (error) {
+      respond({ ok: false, error: error.message });
+    }
+  });
+})();

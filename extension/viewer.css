@@ -1,0 +1,9 @@
+:root { color-scheme:dark; font:14px/1.5 "Leelawadee UI",Tahoma,sans-serif; background:#171517; color:#f9f5ed; }
+body { margin:0; height:100vh; display:flex; flex-direction:column; }
+header,footer { padding:12px 18px; display:flex; gap:12px; align-items:center; }
+header span,small { color:#c8bcb8; }
+header span { margin-left:auto; }
+main { flex:1; min-height:0; display:grid; place-items:center; background:#080708; position:relative; }
+main img { width:100%; height:100%; object-fit:contain; }
+main p { position:absolute; color:#d6c9c5; }
+footer { flex-wrap:wrap; } footer label { min-width:200px; } footer input { flex:1; accent-color:#ffa977; } footer small { width:100%; }

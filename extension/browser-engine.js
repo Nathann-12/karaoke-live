@@ -1,0 +1,536 @@
+// In-browser WebGPU / WASM AI audio separator using ONNX Runtime Web + KaraokeDSP + KaraokeModelStore.
+// Runs directly inside offscreen.html (live streaming) or studio.html (0 ms full-song separation) with zero Python needed.
+(function (root, factory) {
+  const api = factory(root);
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  root.KaraokeBrowserEngine = api;
+})(typeof globalThis !== 'undefined' ? globalThis : self, function (root) {
+  const PACKET_FRAMES = 512;
+  const HD_WINDOW_PACKETS = 135;
+  const HD_EDGE_PACKETS = 16;
+  const HD_STEP_PACKETS = HD_WINDOW_PACKETS - 2 * HD_EDGE_PACKETS; // 103
+  const SIX_WINDOW_PACKETS = 672;
+  const SIX_EDGE_PACKETS = 84;
+  const SIX_STEP_PACKETS = SIX_WINDOW_PACKETS - 2 * SIX_EDGE_PACKETS; // 504
+  const SIX_FAST_LEFT_PACKETS = 392;
+  const SIX_FAST_STEP_PACKETS = 216;
+  const SIX_XFADE_PACKETS = 16;
+
+  let ortModulePromise = null;
+
+  async function loadOrt() {
+    if (!ortModulePromise) {
+      const base = (typeof chrome !== 'undefined' && chrome.runtime?.getURL)
+        ? chrome.runtime.getURL('vendor/ort/')
+        : './vendor/ort/';
+      ortModulePromise = import(base + 'ort.webgpu.bundle.min.mjs').then((mod) => {
+        const ort = mod.default || mod;
+        ort.env.wasm.wasmPaths = base;
+        ort.env.wasm.simd = true;
+        ort.env.wasm.numThreads = self.crossOriginIsolated
+          ? Math.max(1, Math.min(4, navigator.hardwareConcurrency || 4))
+          : 1;
+        return ort;
+      });
+    }
+    return ortModulePromise;
+  }
+
+  async function hasWebGpu() {
+    if (typeof navigator === 'undefined' || !navigator.gpu) return false;
+    try {
+      const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })
+        || await navigator.gpu.requestAdapter();
+      return !!adapter;
+    } catch {
+      return false;
+    }
+  }
+
+  async function ensureModelBytes(mode, onStatus) {
+    const store = root.KaraokeModelStore;
+    if (!store) throw new Error('KaraokeModelStore not loaded');
+    let cached = await store.getModel(mode);
+    if (cached?.bytes) return cached.bytes;
+    if (mode === 'hd') {
+      onStatus?.('กำลังดาวน์โหลดโมเดล HD ครั้งแรก (64 MB)…');
+      const dl = await store.downloadModel('hd', (p) => {
+        if (p.stage === 'download') onStatus?.(`กำลังดาวน์โหลดโมเดล HD ${p.pct}%…`);
+        else if (p.stage === 'verify') onStatus?.('กำลังตรวจสอบความถูกต้องของโมเดล HD…');
+      });
+      return dl.bytes;
+    }
+    throw new Error('โหมด 6 แทร็กต้องเลือกไฟล์โมเดลครั้งแรกในหน้า "แยกไฟล์เพลงในเครื่อง" หรือเปิด Start Six Stems.cmd');
+  }
+
+  class BrowserSession {
+    constructor(mode, ort, session, backend, dsp, spec, meta) {
+      this.mode = mode;
+      this.ort = ort;
+      this.session = session;
+      this.backend = backend; // 'webgpu' | 'wasm'
+      this.dsp = dsp;
+      this.spec = spec;
+      this.inputNames = session.inputNames || [];
+      this.outputNames = session.outputNames || [];
+      this.warmMs = meta.warmMs;
+      this.delayMs = meta.delayMs;
+      this.deadlineMs = meta.deadlineMs;
+      this.leftPackets = meta.leftPackets;
+      this.stepPackets = meta.stepPackets;
+      this.leftPadStart = meta.leftPadStart;
+      this.closed = false;
+    }
+
+    async separateHdWindow(left, right) {
+      const len = left.length;
+      const specIn = this.spec.forward(left, right);
+      const inName = this.inputNames[0] || 'input';
+      const outName = this.outputNames[0] || 'output';
+      const tensor = new this.ort.Tensor('float32', specIn, [1, 4, 3072, 256]);
+      const res = await this.session.run({ [inName]: tensor });
+      const [accL, accR] = this.spec.inverse(res[outName].data, len);
+      const vocL = new Float32Array(len);
+      const vocR = new Float32Array(len);
+      for (let i = 0; i < len; i++) {
+        vocL[i] = left[i] - accL[i];
+        vocR[i] = right[i] - accR[i];
+      }
+      return { vocL, vocR, accL, accR };
+    }
+
+    // stereoPlanar: Float32Array of length 2 * MODEL_SAMPLES ([L..., R...])
+    // returns Float32Array of shape [6, 2, MODEL_SAMPLES] ordered as [drums, bass, vocals, other, guitar, piano]
+    async separateSixWindow(stereoPlanar) {
+      const L = this.dsp.MODEL_SAMPLES;
+      let peak = 0;
+      for (let i = 0; i < stereoPlanar.length; i++) {
+        const a = Math.abs(stereoPlanar[i]);
+        if (a > peak) peak = a;
+      }
+      if (peak <= 1e-5) return new Float32Array(6 * 2 * L);
+      const specIn = this.spec.forward(stereoPlanar);
+      const feeds = {
+        mix: new this.ort.Tensor('float32', stereoPlanar, [1, 2, L]),
+        spec_in: new this.ort.Tensor('float32', specIn, [1, 4, 2048, 336]),
+      };
+      const res = await this.session.run(feeds);
+      const specOut = res.spec_out.data;
+      const waveOut = res.wave_out.data;
+      const stemsF = this.spec.inverse(specOut); // [6, 2, L]
+      const ordered = new Float32Array(6 * 2 * L);
+      const stemStride = 2 * L;
+      const order = this.dsp.STEM_ORDER;
+      for (let dstStem = 0; dstStem < 6; dstStem++) {
+        const srcStem = order[dstStem];
+        const dstOff = dstStem * stemStride;
+        const srcOff = srcStem * stemStride;
+        for (let i = 0; i < stemStride; i++) {
+          ordered[dstOff + i] = waveOut[srcOff + i] + stemsF[srcOff + i];
+        }
+      }
+      return ordered;
+    }
+
+    async close() {
+      if (this.closed) return;
+      this.closed = true;
+      try { await this.session.release(); } catch {}
+    }
+  }
+
+  async function createBrowserSession(mode, options = {}) {
+    const dsp = root.KaraokeDSP;
+    if (!dsp) throw new Error('KaraokeDSP not loaded');
+    const onStatus = options.onStatus;
+    const bytes = options.modelBytes || await ensureModelBytes(mode, onStatus);
+    const ort = await loadOrt();
+
+    const tryOrder = options.preferredBackend
+      ? [options.preferredBackend]
+      : ((await hasWebGpu()) ? ['webgpu', 'wasm'] : ['wasm']);
+
+    let lastErr = null;
+    for (const ep of tryOrder) {
+      let session = null;
+      try {
+        onStatus?.(`กำลังเตรียมโมเดลในเบราว์เซอร์ (${ep === 'webgpu' ? 'WebGPU' : 'WASM CPU'})…`);
+        session = await ort.InferenceSession.create(bytes, {
+          executionProviders: [ep],
+          graphOptimizationLevel: 'all',
+        });
+
+        if (mode === 'hd') {
+          const spec = new dsp.MdxSpectrogram();
+          const probe = dsp.makeSelfTestSignal(dsp.HD_WINDOW_SAMPLES);
+          const pL = probe.subarray(0, dsp.HD_WINDOW_SAMPLES);
+          const pR = probe.subarray(dsp.HD_WINDOW_SAMPLES);
+          const tmp = new BrowserSession('hd', ort, session, ep, dsp, spec, {
+            warmMs: 0, delayMs: 2500, deadlineMs: 1196,
+            leftPackets: HD_EDGE_PACKETS, stepPackets: HD_STEP_PACKETS, leftPadStart: false,
+          });
+          // Cold + warm self-test
+          const cold = await tmp.separateHdWindow(pL, pR);
+          if (!Number.isFinite(cold.vocL[1000])) throw new Error('HD output non-finite');
+          const t0 = performance.now();
+          const warm = await tmp.separateHdWindow(pL, pR);
+          const warmMs = Math.round(performance.now() - t0);
+          if (!Number.isFinite(warm.vocL[1000])) throw new Error('HD warm output non-finite');
+          if (options.liveOnly && warmMs > 1150) {
+            await tmp.close();
+            throw new Error(`เบราว์เซอร์ WebGPU ประมวลผล HD ช้ากว่าเวลาจริงเล็กน้อย (${(warmMs / 1000).toFixed(2)} วิ/รอบ) แนะนำเปิด Start Karaoke HD.cmd หรือใช้หน้าสตูดิโอ 0 ms`);
+          }
+          tmp.warmMs = warmMs;
+          return tmp;
+        } else {
+          const spec = new dsp.DemucsSpectrogram();
+          const probe = dsp.makeSelfTestSignal(dsp.MODEL_SAMPLES);
+          const tmp = new BrowserSession('six', ort, session, ep, dsp, spec, {
+            warmMs: 0, delayMs: 14000, deadlineMs: 5851,
+            leftPackets: SIX_EDGE_PACKETS, stepPackets: SIX_STEP_PACKETS, leftPadStart: true,
+          });
+          const cold = await tmp.separateSixWindow(probe);
+          let check = dsp.verifyStemsOutput(probe, cold, dsp.MODEL_SAMPLES);
+          if (!check.ok) throw new Error('6-stem cold check failed: ' + check.reason);
+          const t0 = performance.now();
+          const warm = await tmp.separateSixWindow(probe);
+          const warmMs = Math.round(performance.now() - t0);
+          check = dsp.verifyStemsOutput(probe, warm, dsp.MODEL_SAMPLES);
+          if (!check.ok) throw new Error('6-stem warm check failed: ' + check.reason);
+
+          tmp.warmMs = warmMs;
+          if (ep === 'webgpu' && warmMs < 1500) {
+            tmp.leftPackets = SIX_FAST_LEFT_PACKETS;
+            tmp.stepPackets = SIX_FAST_STEP_PACKETS;
+            tmp.leftPadStart = true;
+            tmp.delayMs = warmMs < 1100 ? 5500 : 6500;
+          } else if (warmMs < 3500) {
+            tmp.leftPackets = SIX_EDGE_PACKETS;
+            tmp.stepPackets = SIX_STEP_PACKETS;
+            tmp.leftPadStart = true;
+            tmp.delayMs = 10500;
+          } else {
+            tmp.leftPackets = SIX_EDGE_PACKETS;
+            tmp.stepPackets = SIX_STEP_PACKETS;
+            tmp.leftPadStart = true;
+            tmp.delayMs = 14000;
+          }
+          tmp.deadlineMs = Math.round((tmp.stepPackets * PACKET_FRAMES * 1000) / 44100);
+          if (options.liveOnly && warmMs > tmp.deadlineMs * 0.98) {
+            await tmp.close();
+            lastErr = new Error(`โหมด 6 แทร็กในเบราว์เซอร์ช้าเกินไป (${(warmMs / 1000).toFixed(1)} วิ/รอบ) แนะนำใช้หน้าสตูดิโอแยกไฟล์เพลง หรือเปิด Start Six Stems.cmd`);
+            continue;
+          }
+          return tmp;
+        }
+      } catch (err) {
+        lastErr = err;
+        try { await session?.release(); } catch {}
+      }
+    }
+    throw lastErr || new Error('เริ่มต้นเอนจิน AI ในเบราว์เซอร์ไม่สำเร็จ');
+  }
+
+  // Live packet adapter matching offscreen.js WebSocket transport interface
+  function createLiveAdapter(browserSession, { onStemPacket, onPerformance, onError }) {
+    const mode = browserSession.mode;
+    const winPackets = mode === 'six' ? SIX_WINDOW_PACKETS : HD_WINDOW_PACKETS;
+    const leftPackets = browserSession.leftPackets;
+    const stepPackets = browserSession.stepPackets;
+    const leftPadStart = browserSession.leftPadStart;
+    const stemCount = mode === 'six' ? 6 : 4;
+    const blocks = [];
+    let expected = null;
+    let first = 0;
+    let generation = 0;
+    const queue = [];
+    let running = false;
+    let closed = false;
+    let prevTail = null;
+    let expectedStart = null;
+
+    async function drainQueue() {
+      if (running || closed) return;
+      running = true;
+      try {
+        while (queue.length && !closed) {
+          const item = queue.shift();
+          if (item.gen !== generation) {
+            prevTail = null;
+            expectedStart = null;
+            continue;
+          }
+          const t0 = performance.now();
+          if (mode === 'hd') {
+            const { vocL, vocR } = await browserSession.separateHdWindow(item.left, item.right);
+            const ms = Math.round((performance.now() - t0) * 10) / 10;
+            if (closed || item.gen !== generation) continue;
+            onPerformance?.(ms);
+            const begin = leftPackets * PACKET_FRAMES;
+            for (let i = 0; i < stepPackets; i++) {
+              if (closed || item.gen !== generation) break;
+              const buf = new ArrayBuffer(4 + stemCount * 2 * PACKET_FRAMES * 4);
+              new DataView(buf).setInt32(0, item.start + i * PACKET_FRAMES, true);
+              const out = new Float32Array(buf, 4);
+              const off = begin + i * PACKET_FRAMES;
+              // vocal stem = index 2 -> channels 4,5
+              out.set(vocL.subarray(off, off + PACKET_FRAMES), 4 * PACKET_FRAMES);
+              out.set(vocR.subarray(off, off + PACKET_FRAMES), 5 * PACKET_FRAMES);
+              onStemPacket(buf);
+            }
+          } else {
+            const stems = await browserSession.separateSixWindow(item.planar);
+            const ms = Math.round((performance.now() - t0) * 10) / 10;
+            if (closed || item.gen !== generation) {
+              prevTail = null;
+              expectedStart = null;
+              continue;
+            }
+            onPerformance?.(ms);
+            const L = browserSession.dsp.MODEL_SAMPLES;
+            const begin = leftPackets * PACKET_FRAMES;
+            const stepSamples = stepPackets * PACKET_FRAMES;
+            const xfadeSamples = SIX_XFADE_PACKETS * PACKET_FRAMES;
+            const chunk = new Float32Array(12 * stepSamples);
+            for (let ch = 0; ch < 12; ch++) {
+              chunk.set(stems.subarray(ch * L + begin, ch * L + begin + stepSamples), ch * stepSamples);
+            }
+            if (expectedStart === item.start && prevTail) {
+              browserSession.dsp.crossfadePlanar(prevTail, chunk, 12, stepSamples, xfadeSamples);
+            }
+            if (begin + stepSamples + xfadeSamples <= L) {
+              prevTail = new Float32Array(12 * xfadeSamples);
+              for (let ch = 0; ch < 12; ch++) {
+                prevTail.set(
+                  stems.subarray(ch * L + begin + stepSamples, ch * L + begin + stepSamples + xfadeSamples),
+                  ch * xfadeSamples
+                );
+              }
+            } else {
+              prevTail = null;
+            }
+            expectedStart = item.start + stepSamples;
+            for (let i = 0; i < stepPackets; i++) {
+              if (closed || item.gen !== generation) {
+                prevTail = null;
+                expectedStart = null;
+                break;
+              }
+              const buf = new ArrayBuffer(4 + 12 * PACKET_FRAMES * 4);
+              new DataView(buf).setInt32(0, item.start + i * PACKET_FRAMES, true);
+              const out = new Float32Array(buf, 4);
+              const pOff = i * PACKET_FRAMES;
+              for (let ch = 0; ch < 12; ch++) {
+                out.set(chunk.subarray(ch * stepSamples + pOff, ch * stepSamples + pOff + PACKET_FRAMES), ch * PACKET_FRAMES);
+              }
+              onStemPacket(buf);
+            }
+          }
+        }
+      } catch (err) {
+        if (!closed) onError?.(err);
+      } finally {
+        running = false;
+      }
+    }
+
+    return {
+      backend: 'browser:' + browserSession.backend,
+      delayMs: browserSession.delayMs,
+      deadlineMs: browserSession.deadlineMs,
+      warmMs: browserSession.warmMs,
+      send(packetBuffer) {
+        if (closed) return false;
+        const view = new DataView(packetBuffer);
+        const frame = view.getInt32(0, true);
+        const floats = new Float32Array(packetBuffer, 8);
+        const left = floats.slice(0, PACKET_FRAMES);
+        const right = floats.slice(PACKET_FRAMES, 2 * PACKET_FRAMES);
+
+        if (expected !== null && frame !== expected) {
+          generation++;
+          queue.length = 0;
+          blocks.length = 0;
+        }
+        if (blocks.length === 0) {
+          if (leftPadStart && leftPackets > 0) {
+            const z = new Float32Array(PACKET_FRAMES);
+            for (let i = 0; i < leftPackets; i++) blocks.push([z, z]);
+            first = frame - leftPackets * PACKET_FRAMES;
+          } else {
+            first = frame;
+          }
+        }
+        blocks.push([left, right]);
+        expected = frame + PACKET_FRAMES;
+        if (blocks.length < winPackets) return true;
+
+        const start = first + leftPackets * PACKET_FRAMES;
+        if (mode === 'hd') {
+          const total = winPackets * PACKET_FRAMES;
+          const wL = new Float32Array(total);
+          const wR = new Float32Array(total);
+          for (let i = 0; i < winPackets; i++) {
+            wL.set(blocks[i][0], i * PACKET_FRAMES);
+            wR.set(blocks[i][1], i * PACKET_FRAMES);
+          }
+          if (queue.length >= 2) queue.shift();
+          queue.push({ gen: generation, start, left: wL, right: wR });
+        } else {
+          const L = browserSession.dsp.MODEL_SAMPLES;
+          const planar = new Float32Array(2 * L);
+          for (let i = 0; i < winPackets; i++) {
+            const pos = i * PACKET_FRAMES;
+            const copy = Math.min(PACKET_FRAMES, L - pos);
+            if (copy <= 0) break;
+            planar.set(blocks[i][0].subarray(0, copy), pos);
+            planar.set(blocks[i][1].subarray(0, copy), L + pos);
+          }
+          if (queue.length >= 2) queue.shift();
+          queue.push({ gen: generation, start, planar });
+        }
+        blocks.splice(0, stepPackets);
+        first += stepPackets * PACKET_FRAMES;
+        drainQueue();
+        return true;
+      },
+      async close() {
+        closed = true;
+        queue.length = 0;
+        blocks.length = 0;
+        await browserSession.close();
+      },
+    };
+  }
+
+  // Full-song 0 ms offline separator for studio.html (returns planar [stem][ch] Float32Arrays at 44100 Hz)
+  async function separateFullSong(browserSession, left, right, onProgress, abortSignal) {
+    const mode = browserSession.mode;
+    const totalSamples = left.length;
+    const startedAt = performance.now();
+
+    if (mode === 'hd') {
+      const winLen = HD_WINDOW_PACKETS * PACKET_FRAMES; // 69120
+      const edge = HD_EDGE_PACKETS * PACKET_FRAMES; // 8192
+      const step = HD_STEP_PACKETS * PACKET_FRAMES; // 52736
+      const fade = 4096;
+      const vocL = new Float32Array(totalSamples);
+      const vocR = new Float32Array(totalSamples);
+      const instL = new Float32Array(totalSamples);
+      const instR = new Float32Array(totalSamples);
+      const totalWindows = Math.max(1, Math.ceil(totalSamples / step));
+      let prevTail = null;
+
+      for (let w = 0; w < totalWindows; w++) {
+        if (abortSignal?.aborted) throw new Error('ยกเลิกการแยกเสียง');
+        const outStart = w * step;
+        const winStart = outStart - edge;
+        const wL = new Float32Array(winLen);
+        const wR = new Float32Array(winLen);
+        for (let i = 0; i < winLen; i++) {
+          const s = winStart + i;
+          if (s >= 0 && s < totalSamples) { wL[i] = left[s]; wR[i] = right[s]; }
+        }
+        const { vocL: vL, vocR: vR, accL: aL, accR: aR } = await browserSession.separateHdWindow(wL, wR);
+        const copyLen = Math.min(step, totalSamples - outStart);
+        const chunk = new Float32Array(4 * copyLen);
+        chunk.set(vL.subarray(edge, edge + copyLen), 0);
+        chunk.set(vR.subarray(edge, edge + copyLen), copyLen);
+        chunk.set(aL.subarray(edge, edge + copyLen), 2 * copyLen);
+        chunk.set(aR.subarray(edge, edge + copyLen), 3 * copyLen);
+        if (prevTail) browserSession.dsp.crossfadePlanar(prevTail, chunk, 4, copyLen, fade);
+        if (edge + step + fade <= winLen) {
+          prevTail = new Float32Array(4 * fade);
+          prevTail.set(vL.subarray(edge + step, edge + step + fade), 0);
+          prevTail.set(vR.subarray(edge + step, edge + step + fade), fade);
+          prevTail.set(aL.subarray(edge + step, edge + step + fade), 2 * fade);
+          prevTail.set(aR.subarray(edge + step, edge + step + fade), 3 * fade);
+        }
+        vocL.set(chunk.subarray(0, copyLen), outStart);
+        vocR.set(chunk.subarray(copyLen, 2 * copyLen), outStart);
+        instL.set(chunk.subarray(2 * copyLen, 3 * copyLen), outStart);
+        instR.set(chunk.subarray(3 * copyLen, 4 * copyLen), outStart);
+
+        const done = w + 1;
+        const elapsed = (performance.now() - startedAt) / 1000;
+        const etaSec = (elapsed / done) * (totalWindows - done);
+        onProgress?.({ done, total: totalWindows, pct: Math.round((done * 100) / totalWindows), etaSec, backend: browserSession.backend });
+      }
+      return {
+        mode: 'hd',
+        sampleRate: 44100,
+        length: totalSamples,
+        stems: [
+          { id: 'vocals', label: 'เสียงร้อง', left: vocL, right: vocR },
+          { id: 'instrumental', label: 'ดนตรีรวม', left: instL, right: instR },
+        ],
+      };
+    }
+
+    // 6-stem symmetric full-context separation
+    const L = browserSession.dsp.MODEL_SAMPLES;
+    const edge = SIX_EDGE_PACKETS * PACKET_FRAMES; // 43008
+    const step = SIX_STEP_PACKETS * PACKET_FRAMES; // 258048
+    const fade = SIX_XFADE_PACKETS * PACKET_FRAMES; // 8192
+    const names = [
+      ['drums', 'กลอง'],
+      ['bass', 'เบส'],
+      ['vocals', 'เสียงร้อง'],
+      ['other', 'เสียงอื่น ๆ'],
+      ['guitar', 'กีตาร์'],
+      ['piano', 'เปียโน / คีย์บอร์ด'],
+    ];
+    const stemLefts = names.map(() => new Float32Array(totalSamples));
+    const stemRights = names.map(() => new Float32Array(totalSamples));
+    const totalWindows = Math.max(1, Math.ceil(totalSamples / step));
+    let prevTail = null;
+
+    for (let w = 0; w < totalWindows; w++) {
+      if (abortSignal?.aborted) throw new Error('ยกเลิกการแยกเสียง');
+      const outStart = w * step;
+      const winStart = outStart - edge;
+      const planar = new Float32Array(2 * L);
+      for (let i = 0; i < L; i++) {
+        const s = winStart + i;
+        if (s >= 0 && s < totalSamples) {
+          planar[i] = left[s];
+          planar[L + i] = right[s];
+        }
+      }
+      const stems = await browserSession.separateSixWindow(planar); // [6, 2, L]
+      const copyLen = Math.min(step, totalSamples - outStart);
+      const chunk = new Float32Array(12 * copyLen);
+      for (let ch = 0; ch < 12; ch++) {
+        chunk.set(stems.subarray(ch * L + edge, ch * L + edge + copyLen), ch * copyLen);
+      }
+      if (prevTail) browserSession.dsp.crossfadePlanar(prevTail, chunk, 12, copyLen, fade);
+      if (edge + step + fade <= L) {
+        prevTail = new Float32Array(12 * fade);
+        for (let ch = 0; ch < 12; ch++) {
+          prevTail.set(stems.subarray(ch * L + edge + step, ch * L + edge + step + fade), ch * fade);
+        }
+      }
+      for (let s = 0; s < 6; s++) {
+        stemLefts[s].set(chunk.subarray((s * 2) * copyLen, (s * 2 + 1) * copyLen), outStart);
+        stemRights[s].set(chunk.subarray((s * 2 + 1) * copyLen, (s * 2 + 2) * copyLen), outStart);
+      }
+      const done = w + 1;
+      const elapsed = (performance.now() - startedAt) / 1000;
+      const etaSec = (elapsed / done) * (totalWindows - done);
+      onProgress?.({ done, total: totalWindows, pct: Math.round((done * 100) / totalWindows), etaSec, backend: browserSession.backend });
+    }
+    return {
+      mode: 'six',
+      sampleRate: 44100,
+      length: totalSamples,
+      stems: names.map(([id, label], idx) => ({ id, label, left: stemLefts[idx], right: stemRights[idx] })),
+    };
+  }
+
+  return {
+    createBrowserSession,
+    createLiveAdapter,
+    separateFullSong,
+    hasWebGpu,
+  };
+});
