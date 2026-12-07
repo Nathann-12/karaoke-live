@@ -33,7 +33,7 @@
     }
     const roundBit = (mant & 0x1000) && ((mant & 0x2fff) !== 0);
     const out = sign | (newExp << 10) | (mant >>> 13);
-    return roundBit ? out + 1 : out;
+    return roundBit ? ((out & 0x7fff) === 0x7bff ? out : out + 1) : out;
   }
 
   function readVarint(buf, pos) {

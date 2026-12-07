@@ -25,6 +25,9 @@ def clean_fields(data):
     mix=data.get('mix')
     if isinstance(mix,list) and len(mix) in (4,6) and all(type(x) in (int,float) and math.isfinite(x) and 0<=x<=1 for x in mix):
         result['mix']=mix
+    et=data.get('error_type')
+    if type(et) is str and 0<len(et)<=64 and et.isidentifier():
+        result['error_type']=et
     return result
 
 def parse_telemetry(raw):
@@ -36,8 +39,11 @@ def parse_telemetry(raw):
 
 class Diagnostics:
     def __init__(self,mode,directory=None):
-        directory=directory or Path(os.environ.get('KARAOKE_LOG_DIR') or Path(__file__).with_name('logs'))
-        directory.mkdir(parents=True,exist_ok=True)
+        directory=Path(directory) if directory is not None else Path(os.environ.get('KARAOKE_LOG_DIR') or Path(__file__).with_name('logs'))
+        try:
+            directory.mkdir(parents=True,exist_ok=True)
+        except OSError:
+            pass
         now=datetime.now().astimezone()
         self.session=uuid.uuid4().hex[:10]
         self.path=directory/f"{now:%Y%m%d-%H%M%S}-{mode}-{self.session}.jsonl"

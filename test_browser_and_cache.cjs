@@ -67,6 +67,14 @@ const { TimelineCache, PACKET_FRAMES } = require('./extension/timeline-cache.js'
   // Switching video clears previous video's cache cleanly
   cache.setVideo('vidB');
   assert.equal(cache.stats().slots, 0);
+
+  // 2 consecutive missing slots must still count as cached coverage
+  const gapCache = new TimelineCache('six', 5);
+  for (let s = 0; s < 10; s++) gapCache.record('vidC', s, dry, stems);
+  for (let s = 12; s < 200; s++) gapCache.record('vidC', s, dry, stems);
+  const gapCov = gapCache.getCoverage('vidC', 0, 1.5);
+  assert.equal(gapCov.hit, true, 'TimelineCache must tolerate 2 consecutive missing slots');
+  assert.equal(gapCov.endSlot, 199);
 }
 
 // 3. Verify LiveMixer 0 ms Cache Playback Mode (real-time slider mute, drift sync, refill, exhaustion)
@@ -107,6 +115,8 @@ const { TimelineCache, PACKET_FRAMES } = require('./extension/timeline-cache.js'
   assert.ok(Math.abs(out[0][127] - 0.55) < 0.01, `expected cached vocal-muted 0.55, got ${out[0][127]}`);
   // Live input packets must NOT be posted to backend while playing from cache
   assert.equal(m.posted.filter((x) => x instanceof ArrayBuffer).length, 0);
+  // enterCache must NOT spuriously emit a duplicate cache-need when slots were just pre-pushed
+  assert.equal(m.posted.filter((x) => x?.type === 'cache-need').length, 0);
   const keyAudio = m.posted.filter((x) => x?.type === 'cache-key-audio');
   assert.equal(keyAudio.length, 1);
   assert.equal(keyAudio[0].samples.length, PACKET_FRAMES);
@@ -126,7 +136,24 @@ const { TimelineCache, PACKET_FRAMES } = require('./extension/timeline-cache.js'
   assert.equal(m.cacheMode, false, 'must exit cacheMode when cached range completes');
   assert.ok(m.posted.some((x) => x?.type === 'cache-exhausted'), 'must notify cache-exhausted');
 
-  // 4. Verify right-sized power-of-2 ring buffers (RAM savings) and 6-stem guitar/piano mask bits
+  // Verify backward syncCache snap into a pruned slot emits cache-need instead of stalling
+  const mPrune = new Mixer({ processorOptions: { mode: 'six', mix: [1, 1, 0, 1, 1, 1], delayFrames: 242550 } });
+  for (let s = 120; s <= 150; s++) cache.record('v2', s, dry, stems);
+  mPrune.port.onmessage({ data: { type: 'cache-enter', startSlot: 100, endSlot: 300, paused: false } });
+  for (let s = 120; s <= 149; s++) {
+    mPrune.port.onmessage({ data: { type: 'cache-packet', buffer: cache.packSlotPacket(s) } });
+  }
+  assert.equal(mPrune.cacheSlots.has(122), true, 'slot 122 should exist before advancing');
+  mPrune.cacheSamplePos = 141 * PACKET_FRAMES;
+  mPrune.cacheRequestedUpTo = 240;
+  // Trigger prune (deletes slots < 141 - 8 = 133)
+  mPrune.port.onmessage({ data: { type: 'cache-packet', buffer: cache.packSlotPacket(150) } });
+  assert.equal(mPrune.cacheSlots.has(122), false, 'slot 122 must be pruned once past 133');
+  mPrune.posted.length = 0;
+  mPrune.port.onmessage({ data: { type: 'cache-sync', samplePos: 122 * PACKET_FRAMES } });
+  assert.ok(mPrune.posted.some((x) => x?.type === 'cache-need' && x.fromSlot === 122), 'backward snap into pruned slot must emit cache-need');
+
+  // 4. Verify right-sized power-of-2 ring buffers (RAM savings) and 6-stem guitar/piano mask stays within 1..7 wire protocol
   const mFast = new Mixer({ processorOptions: { mode: 'standard', mix: [1, 1, 0, 1], delayFrames: 5120 } });
   const mHd = new Mixer({ processorOptions: { mode: 'hd', mix: [1, 1, 0, 1] } });
   const mSix = new Mixer({ processorOptions: { mode: 'six', mix: [1, 1, 1, 1, 0, 1] } });
@@ -138,7 +165,8 @@ const { TimelineCache, PACKET_FRAMES } = require('./extension/timeline-cache.js'
     mSix.process([[new Float32Array(128), new Float32Array(128)]], [o]);
   }
   const sixPkt = mSix.posted.find((x) => x instanceof ArrayBuffer);
-  assert.ok(sixPkt && (new DataView(sixPkt).getUint32(4, true) & 16) !== 0, 'Guitar mute must set mask bit 16');
+  const sixMask = sixPkt ? new DataView(sixPkt).getUint32(4, true) : 0;
+  assert.equal(sixMask, 7, 'Guitar mute must set non-zero wire-safe mask (7) for six-stem engines');
 }
 
 // 5. Verify IEEE-754 float32 -> float16 encoding edge cases
@@ -148,6 +176,8 @@ const { TimelineCache, PACKET_FRAMES } = require('./extension/timeline-cache.js'
   assert.equal(fp16.float32ToFloat16(-2.0), 0xc000);
   assert.equal(fp16.float32ToFloat16(1e9), 0x7bff, 'Overflow must clamp cleanly to max finite FP16 (65504)');
   assert.equal(fp16.float32ToFloat16(-1e9), 0xfbff, 'Negative overflow must clamp cleanly to -65504');
+  assert.equal(fp16.float32ToFloat16(65520), 0x7bff, '65520 must clamp cleanly to max finite FP16 rather than +Inf');
+  assert.equal(fp16.float32ToFloat16(-65520), 0xfbff, '-65520 must clamp cleanly to -65504 rather than -Inf');
   assert.equal(new dsp.RealFFT(2048).isSimd, true, 'RealFFT must activate WASM SIMD kernel on SIMD-capable runtimes');
 }
 

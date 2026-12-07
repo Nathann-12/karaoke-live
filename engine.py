@@ -183,13 +183,14 @@ async def run_server(separator):
             await socket.close(1013, "Another tab is using the mixer")
             return
         active = True
-        log = Diagnostics('standard')
-        log.event('session_start')
-        perf_total = 0.0
-        perf_count = 0
-        last_perf = time.perf_counter()
-        separator.reset()
+        log = None
         try:
+            log = Diagnostics('standard')
+            log.event('session_start')
+            perf_total = 0.0
+            perf_count = 0
+            last_perf = time.perf_counter()
+            separator.reset()
             await socket.send("ready")
             print("Chrome connected.", flush=True)
             async for packet in socket:
@@ -225,7 +226,8 @@ async def run_server(separator):
             pass
         finally:
             active = False
-            log.event('session_end')
+            if log is not None:
+                log.event('session_end')
             print("Chrome disconnected.", flush=True)
 
     async with serve(handle, HOST, PORT, origins=(EXTENSION_ORIGIN, STORE_ORIGIN), compression=None, max_size=INPUT_BYTES, max_queue=4):

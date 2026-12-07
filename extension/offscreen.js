@@ -220,10 +220,13 @@ async function startVideo(current, stream) {
 
 async function start(streamId, tabId, syncVideo, requestedMode, inlineVideo, enginePreference = "auto") {
   if (session) return status();
+  const initialMode = requestedMode === "six" ? "six" : requestedMode === "fast" ? "standard" : "hd";
   const current = {
     tabId,
     ready: false,
-    mix: [1, 1, 0, 1],
+    mode: initialMode,
+    mix: initialMode === "six" ? [1, 1, 0, 1, 1, 1] : [1, 1, 0, 1],
+    syncVideo: initialMode === "standard" ? false : !!syncVideo,
     missed: 0,
     pendingDry: new Map(),
     lastSentFrame: 0,
@@ -270,6 +273,7 @@ async function start(streamId, tabId, syncVideo, requestedMode, inlineVideo, eng
           await fastAdapter.close();
           return status();
         }
+        current.browserAdapter = fastAdapter;
         current.mode = "standard";
         current.delayMs = fastAdapter.delayMs;
         current.engineBackend = "browser:wasm";
@@ -415,7 +419,7 @@ async function start(streamId, tabId, syncVideo, requestedMode, inlineVideo, eng
       const stride = 2 * 512;
       if (current.mode === "six" && stems.length >= 6 * stride) {
         if (mask === 0 && dry) {
-          current.keyDetector.pushStereoPlanar(dry, 512);
+          if (current.keyStemActive) current.keyDetector.pushStereoPlanar(dry, 512);
           return;
         }
         // Pure harmony = bass(1) + other(3) + guitar(4) + piano(5); zero drums(0), zero vocals(2)!
@@ -457,7 +461,7 @@ async function start(streamId, tabId, syncVideo, requestedMode, inlineVideo, eng
       }
       if (current.mode === "hd" && stems.length >= 4 * stride && dry) {
         if (mask === 0) {
-          current.keyDetector.pushStereoPlanar(dry, 512);
+          if (current.keyStemActive) current.keyDetector.pushStereoPlanar(dry, 512);
           return;
         }
         // HD mode: subtract vocals(2) from dry -> clean vocal-free instrumental!
@@ -592,6 +596,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   }
   if (message.type === "media-clock" && session && sender.tab?.id === session.tabId) {
     if (message.videoId && session.lastVideoId && session.lastVideoId !== message.videoId) {
+      session.keyStemActive = false;
       session.keyDetector?.reset();
     }
     if (message.videoId) session.lastVideoId = message.videoId;
@@ -652,17 +657,23 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         session.cacheActive = false;
         session.frameAnchor = null;
         session.pendingDry?.clear();
-        // Keep song-level key evidence when seeking inside the same YouTube video; only clear FFT ring buffer!
+        // Keep song-level key evidence when seeking inside the same YouTube video or returning from cache; only clear FFT ring buffer!
         // (Switching to a different videoId resets keyDetector cleanly in media-clock.)
-        if (session.lastVideoId && message.seeking) {
+        if (session.lastVideoId && (message.seeking || message.keepKey)) {
           session.keyDetector?.clearRing();
         } else {
+          session.keyStemActive = false;
           session.keyDetector?.reset();
         }
         session.pitchNode?.port.postMessage({ type: "reset" });
       }
       session.node?.port.postMessage({ type: "transport", action: message.action, seeking: !!message.seeking });
     }
+    respond({ ok: true });
+    return;
+  }
+  if (message.type === "sync-disabled" && session && sender.tab?.id === session.tabId) {
+    session.syncVideo = false;
     respond({ ok: true });
     return;
   }

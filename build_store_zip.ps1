@@ -8,7 +8,7 @@ $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ExtDir = Join-Path $Root "extension"
 $DistDir = Join-Path $Root "dist"
-$OutZip = if ($OutputZip) { [IO.Path]::GetFullPath($OutputZip) } else { Join-Path $DistDir "karaoke-live-store.zip" }
+$OutZip = if ($OutputZip) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputZip) } else { Join-Path $DistDir "karaoke-live-store.zip" }
 
 if (-not (Test-Path $ExtDir)) {
   throw "extension/ directory not found at $ExtDir"
@@ -16,7 +16,7 @@ if (-not (Test-Path $ExtDir)) {
 
 $StageDir = Join-Path ([System.IO.Path]::GetTempPath()) ("karaoke-store-stage-" + [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $StageDir -Force | Out-Null
-New-Item -ItemType Directory -Path $DistDir -Force | Out-Null
+New-Item -ItemType Directory -Path (Split-Path -Parent $OutZip) -Force | Out-Null
 
 try {
   # Copy extension files cleanly

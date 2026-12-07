@@ -22,6 +22,8 @@ let session = null;
 let spec = null;
 let inputNames = [];
 let outputNames = [];
+let closing = false;
+let msgChain = Promise.resolve();
 
 async function detectWebGpu() {
   if (typeof navigator === 'undefined' || !navigator.gpu) return { ok: false, hasF16: false };
@@ -36,12 +38,14 @@ async function detectWebGpu() {
 }
 
 async function runHd(left, right) {
+  if (closing || !session || !spec) throw new Error('closed');
   const len = left.length;
   const specIn = spec.forward(left, right);
   const inName = inputNames[0] || 'input';
   const outName = outputNames[0] || 'output';
   const tensor = new ort.Tensor('float32', specIn, [1, 4, 3072, 256]);
   const res = await session.run({ [inName]: tensor });
+  if (closing || !spec) throw new Error('closed');
   const [accL, accR] = spec.inverse(res[outName].data, len);
   const vocL = new Float32Array(len);
   const vocR = new Float32Array(len);
@@ -67,6 +71,7 @@ async function runSix(stereoPlanar, startSample = 0, endSample = dsp.MODEL_SAMPL
     spec_in: new ort.Tensor('float32', specIn, [1, 4, 2048, 336]),
   };
   const res = await session.run(feeds);
+  if (closing || !spec) throw new Error('closed');
   const specOut = res.spec_out.data;
   const waveOut = res.wave_out.data;
   const sStart = Math.max(0, Math.min(L, startSample | 0));
@@ -213,9 +218,10 @@ async function initEngine(cfg) {
   throw lastErr || new Error('Could not start the separation engine in your browser.');
 }
 
-self.onmessage = async ({ data }) => {
+async function handleMessage(data) {
   try {
     if (data.type === 'init') {
+      closing = false;
       const meta = await initEngine(data);
       self.postMessage({ type: 'ready', meta });
       return;
@@ -239,9 +245,15 @@ self.onmessage = async ({ data }) => {
     if (data.type === 'close') {
       if (session) { try { await session.release(); } catch {} session = null; }
       spec = null;
+      closing = false;
       self.postMessage({ type: 'closed', id: data.id });
     }
   } catch (err) {
     self.postMessage({ type: 'error', id: data?.id, message: String(err?.message || err) });
   }
+}
+
+self.onmessage = ({ data }) => {
+  if (data?.type === 'close') closing = true;
+  msgChain = msgChain.then(() => handleMessage(data), () => handleMessage(data));
 };

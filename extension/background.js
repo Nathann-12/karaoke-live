@@ -1,6 +1,8 @@
 const offscreenUrl = chrome.runtime.getURL("offscreen.html");
 let creating;
 let starting = false;
+let startingTabId = null;
+let startAborted = false;
 
 async function hasAudioPage() {
   const contexts = await chrome.runtime.getContexts({
@@ -33,14 +35,28 @@ async function startCapture(message) {
   const current = await chrome.runtime.sendMessage({ target: "audio", type: "status" });
   if (current.active && current.tabId === message.tabId) return current;
   if (current.active) await chrome.runtime.sendMessage({ target: "audio", type: "stop" });
+  startingTabId = message.tabId;
+  startAborted = false;
   const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: message.tabId });
   const started = await chrome.runtime.sendMessage({ target: "audio", type: "start", streamId, tabId: message.tabId, syncVideo: !!message.syncVideo, mode: message.mode, inlineVideo: true, engine: message.engine || "auto" });
+  if (startAborted) {
+    if (started?.active) await chrome.runtime.sendMessage({ target: "audio", type: "stop", tabId: message.tabId }).catch(() => {});
+    return { active: false };
+  }
   if (started.active && started.syncVideo) {
     try {
       await chrome.scripting.executeScript({ target: { tabId: message.tabId }, files: ["inline-sync.js"] });
+      if (startAborted) {
+        chrome.tabs.sendMessage(message.tabId, { target: "inline-sync", type: "stop" }).catch(() => {});
+        return { active: false };
+      }
       const delay = started.delayMs || (started.mode === "six" ? 14000 : 2500);
       const result = await chrome.tabs.sendMessage(message.tabId, { target: "inline-sync", type: "start", mode: started.mode, delay, audioLatencyMs: started.audioLatencyMs || 0, reduceVideo: started.reduceVideo });
       if (!result?.ok) throw new Error(result?.error || "Could not start video sync on YouTube.");
+      if (startAborted) {
+        chrome.tabs.sendMessage(message.tabId, { target: "inline-sync", type: "stop" }).catch(() => {});
+        return { active: false };
+      }
     } catch (error) {
       await chrome.runtime.sendMessage({ target: "audio", type: "stop" });
       throw error;
@@ -49,7 +65,15 @@ async function startCapture(message) {
     // Best-effort transport sync so Pause/Seek still freeze/flush audio even without video overlay.
     try {
       await chrome.scripting.executeScript({ target: { tabId: message.tabId }, files: ["inline-sync.js"] });
+      if (startAborted) {
+        chrome.tabs.sendMessage(message.tabId, { target: "inline-sync", type: "stop" }).catch(() => {});
+        return { active: false };
+      }
       await chrome.tabs.sendMessage(message.tabId, { target: "inline-sync", type: "start-transport" });
+      if (startAborted) {
+        chrome.tabs.sendMessage(message.tabId, { target: "inline-sync", type: "stop" }).catch(() => {});
+        return { active: false };
+      }
     } catch {}
   }
   return started;
@@ -63,7 +87,12 @@ async function route(message) {
       return await startCapture(message);
     } finally {
       starting = false;
+      startingTabId = null;
+      startAborted = false;
     }
+  }
+  if (message.type === "stop" && starting && (message.tabId == null || message.tabId === startingTabId)) {
+    startAborted = true;
   }
   if (!(await hasAudioPage())) return { active: false };
   const result = await chrome.runtime.sendMessage({ ...message, target: "audio" });
@@ -74,7 +103,7 @@ async function route(message) {
 }
 
 chrome.tabs?.onUpdated?.addListener((tabId, changeInfo) => {
-  if (changeInfo.status !== "complete") return;
+  if (changeInfo.status !== "complete" || starting) return;
   (async () => {
     if (!(await hasAudioPage())) return;
     const current = await chrome.runtime.sendMessage({ target: "audio", type: "status" });
@@ -93,6 +122,7 @@ chrome.tabs?.onUpdated?.addListener((tabId, changeInfo) => {
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (message.target === "sync-cleanup" && sender.id === chrome.runtime.id && sender.url === offscreenUrl) {
+    if (starting && message.tabId === startingTabId) startAborted = true;
     chrome.tabs.sendMessage(message.tabId, { target: "inline-sync", type: "stop" }).catch(() => {});
     return;
   }

@@ -93,20 +93,11 @@
       if (cursor === -1) return { hit: false, startSlot, endSlot: startSlot, cachedEndSec: targetTimeSec };
 
       let endSlot = cursor;
-      let gap = 0;
-      while (gap <= 2) {
-        if (this.slots.has(endSlot + 1)) {
-          endSlot++;
-          gap = 0;
-        } else {
-          gap++;
-          if (gap <= 2 && this.slots.has(endSlot + 1 + gap)) {
-            endSlot += 1 + gap;
-            gap = 0;
-          } else {
-            break;
-          }
-        }
+      while (true) {
+        if (this.slots.has(endSlot + 1)) endSlot += 1;
+        else if (this.slots.has(endSlot + 2)) endSlot += 2;
+        else if (this.slots.has(endSlot + 3)) endSlot += 3;
+        else break;
       }
       const contiguous = endSlot - cursor + 1;
       return {

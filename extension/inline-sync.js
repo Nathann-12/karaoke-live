@@ -98,8 +98,13 @@
     try { chrome.runtime.sendMessage?.({ target: 'audio', type: 'video-metrics', event, ...extra })?.catch(() => {}); } catch {}
   }
 
-  function sendTransport(action, seeking = false) {
-    try { chrome.runtime.sendMessage?.({ target: 'audio', type: 'transport', action, seeking })?.catch(() => {}); } catch {}
+  function sendTransport(action, seeking = false, keepKey = false) {
+    try { chrome.runtime.sendMessage?.({ target: 'audio', type: 'transport', action, seeking, keepKey })?.catch(() => {}); } catch {}
+  }
+
+  function isAdPlaying() {
+    const p = document.querySelector('#movie_player');
+    return !!(p && (p.classList.contains('ad-showing') || p.classList.contains('ad-interrupting')));
   }
 
   function getVideoId() {
@@ -112,7 +117,7 @@
   }
 
   function sendMediaClock(video) {
-    if (!video || !Number.isFinite(video.currentTime)) return;
+    if (!video || !Number.isFinite(video.currentTime) || isAdPlaying()) return;
     try {
       chrome.runtime.sendMessage?.({
         target: 'audio',
@@ -125,7 +130,7 @@
   }
 
   function sendCacheSync(video) {
-    if (!video || !Number.isFinite(video.currentTime)) return;
+    if (!video || !Number.isFinite(video.currentTime) || isAdPlaying()) return;
     try {
       chrome.runtime.sendMessage?.({
         target: 'audio',
@@ -137,7 +142,7 @@
   }
 
   async function checkSeekCache(video) {
-    if (!video || !Number.isFinite(video.currentTime) || video.playbackRate !== 1) return { cached: false };
+    if (!video || !Number.isFinite(video.currentTime) || video.playbackRate !== 1 || isAdPlaying()) return { cached: false };
     try {
       const res = await chrome.runtime.sendMessage?.({
         target: 'audio',
@@ -304,12 +309,15 @@
       try {
         decoder.reset();
         decoder.configure(decoderConfig);
-      } catch {
+      } catch (err) {
+        failed = true;
+        current.onEngineError('WebCodecs decoder reset failed: ' + (err?.message || err));
         return;
       }
       feedIdx = findKeyframeIndex(encodedQueue, targetTsMs);
       decoderHasKey = false;
     }
+    let consecutiveDecodeErrors = 0;
 
     return {
       mode: 'webcodecs',
@@ -395,7 +403,14 @@
               timestamp: Math.round(item.tsMs * 1000),
               data: item.data,
             }));
+            consecutiveDecodeErrors = 0;
           } catch (err) {
+            consecutiveDecodeErrors++;
+            if (consecutiveDecodeErrors >= 3) {
+              failed = true;
+              current.onEngineError('WebCodecs decode throw: ' + (err?.message || err));
+              break;
+            }
             seekDecoderTo(targetTsMs);
             break;
           }
@@ -672,6 +687,7 @@
           return;
         }
         metrics('video_error');
+        try { chrome.runtime.sendMessage?.({ target: 'audio', type: 'sync-disabled' })?.catch(() => {}); } catch {}
         startTransportOnly();
         const notice = document.createElement('div');
         notice.textContent = 'Video sync is unavailable for this video. Audio is still active.';
@@ -718,6 +734,7 @@
     later.onclick = (e) => adjustOffset(e.shiftKey ? LARGE_STEP_MS : STEP_MS);
     label.onclick = () => adjustOffset(-current.userOffsetMs);
     close.onclick = () => {
+      try { chrome.runtime.sendMessage?.({ target: 'audio', type: 'sync-disabled' })?.catch(() => {}); } catch {}
       stop(false);
       startTransportOnly();
     };
@@ -851,7 +868,8 @@
       current.playingSeenDuringSeek = false;
       exitCacheVisual(null);
       current.freezeClock();
-      current.engine?.reset();
+      try { current.engine?.close(); } catch {}
+      current.engine = null;
       current.lastCaption = '';
       captionText.hidden = true;
       waiting.textContent = 'Waiting for the new video…';
@@ -860,15 +878,26 @@
       sendTransport('flush', true);
     };
 
+    const onRateChange = () => {
+      if (current.stopped || state !== current) return;
+      if (current.cacheMode && video.playbackRate !== 1) {
+        sendTransport('flush', false, true);
+        exitCacheVisual('Switching to live separation…');
+      }
+    };
+
     let clockTick = 0;
     current.clockTimer = setInterval(() => {
       if (current.stopped || state !== current) return;
       clockTick++;
       if (current.cacheMode) {
-        if (!video.paused) {
+        if (video.playbackRate !== 1) {
+          sendTransport('flush', false, true);
+          exitCacheVisual('Switching to live separation…');
+        } else if (!video.paused) {
           sendCacheSync(video);
           if (current.cacheEndSec > 0 && video.currentTime >= current.cacheEndSec - 0.12) {
-            sendTransport('flush', false);
+            sendTransport('flush', false, true);
             exitCacheVisual('Switching to live separation…');
           }
         }
@@ -883,6 +912,7 @@
     addListener(video, 'seeking', onSeeking);
     addListener(video, 'seeked', onSeeked);
     addListener(video, 'emptied', onEmptied);
+    addListener(video, 'ratechange', onRateChange);
     addListener(document, 'visibilitychange', () => {
       if (document.visibilityState === 'visible') {
         current.engine?.requestKeyFrame();
@@ -1123,17 +1153,32 @@
       sendTransport('flush', true);
     };
 
+    const onRateChange = () => {
+      if (current.stopped || state !== current) return;
+      if (current.cacheMode && video.playbackRate !== 1) {
+        current.cacheMode = false;
+        current.cacheEndSec = 0;
+        sendTransport('flush', false, true);
+        sendMediaClock(video);
+      }
+    };
+
     let tick = 0;
     current.clockTimer = setInterval(() => {
       if (current.stopped || state !== current) return;
       tick++;
       if (current.cacheMode) {
-        if (!video.paused) {
+        if (video.playbackRate !== 1) {
+          current.cacheMode = false;
+          current.cacheEndSec = 0;
+          sendTransport('flush', false, true);
+          sendMediaClock(video);
+        } else if (!video.paused) {
           sendCacheSync(video);
           if (current.cacheEndSec > 0 && video.currentTime >= current.cacheEndSec - 0.12) {
             current.cacheMode = false;
             current.cacheEndSec = 0;
-            sendTransport('flush', false);
+            sendTransport('flush', false, true);
             sendMediaClock(video);
           }
         }
@@ -1148,6 +1193,18 @@
     addListener(video, 'seeking', onSeeking);
     addListener(video, 'seeked', onSeeked);
     addListener(video, 'emptied', onEmptied);
+    addListener(video, 'ratechange', onRateChange);
+    addListener(window, 'pagehide', () => {
+      sendTransport('flush', true);
+    });
+    addListener(window, 'yt-navigate-finish', () => {
+      if (current.stopped || state !== current) return;
+      const nextVideo = document.querySelector('#movie_player video') || document.querySelector('video, audio');
+      if (nextVideo && nextVideo !== video) {
+        sendTransport('flush', true);
+        startTransportOnly();
+      }
+    });
     sendTransport(video.paused ? 'pause' : 'resume');
     if (!video.paused) sendMediaClock(video);
   }

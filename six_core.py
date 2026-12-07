@@ -154,16 +154,16 @@ def crossfade_window(prev_tail, chunk, fade_samples):
 
 def extract_core_model(full_path, core_path, source_digest=None):
     """Strip brute-force in-graph STFT/ISTFT, unpack FP16 weights to FP32, and replace Split with Slice."""
-    import onnx
-    from onnx import TensorProto, helper, numpy_helper, shape_inference
-    from onnx.utils import Extractor
-
     full_path = Path(full_path)
     core_path = Path(core_path)
     marker = core_path.with_suffix('.meta')
     expected_meta = f'{CORE_SCHEMA_VERSION}:{source_digest or full_path.stat().st_size}'
     if core_path.is_file() and marker.is_file() and marker.read_text(encoding='utf8').strip() == expected_meta:
         return core_path
+
+    import onnx
+    from onnx import TensorProto, helper, numpy_helper, shape_inference
+    from onnx.utils import Extractor
 
     model = onnx.load(str(full_path))
 

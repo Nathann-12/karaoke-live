@@ -80,68 +80,82 @@
       this.stepPackets = meta.stepPackets;
       this.leftPadStart = meta.leftPadStart;
       this.closed = false;
+      this._inFlight = Promise.resolve();
+    }
+
+    _runSerialized(fn) {
+      const p = this._inFlight.then(fn, fn);
+      this._inFlight = p.catch(() => {});
+      return p;
     }
 
     async separateHdWindow(left, right) {
-      const len = left.length;
-      const specIn = this.spec.forward(left, right);
-      const inName = this.inputNames[0] || 'input';
-      const outName = this.outputNames[0] || 'output';
-      const tensor = new this.ort.Tensor('float32', specIn, [1, 4, 3072, 256]);
-      const res = await this.session.run({ [inName]: tensor });
-      const [accL, accR] = this.spec.inverse(res[outName].data, len);
-      const vocL = new Float32Array(len);
-      const vocR = new Float32Array(len);
-      for (let i = 0; i < len; i++) {
-        vocL[i] = left[i] - accL[i];
-        vocR[i] = right[i] - accR[i];
-      }
-      return { vocL, vocR, accL, accR };
+      return this._runSerialized(async () => {
+        if (this.closed) throw new Error('closed');
+        const len = left.length;
+        const specIn = this.spec.forward(left, right);
+        const inName = this.inputNames[0] || 'input';
+        const outName = this.outputNames[0] || 'output';
+        const tensor = new this.ort.Tensor('float32', specIn, [1, 4, 3072, 256]);
+        const res = await this.session.run({ [inName]: tensor });
+        const [accL, accR] = this.spec.inverse(res[outName].data, len);
+        const vocL = new Float32Array(len);
+        const vocR = new Float32Array(len);
+        for (let i = 0; i < len; i++) {
+          vocL[i] = left[i] - accL[i];
+          vocR[i] = right[i] - accR[i];
+        }
+        return { vocL, vocR, accL, accR };
+      });
     }
 
     // stereoPlanar: Float32Array of length 2 * MODEL_SAMPLES ([L..., R...])
     // Optional [startSample, endSample) skips inverse STFT outside the kept output slice!
     // returns Float32Array of shape [6, 2, MODEL_SAMPLES] ordered as [drums, bass, vocals, other, guitar, piano]
     async separateSixWindow(stereoPlanar, startSample = 0, endSample = this.dsp.MODEL_SAMPLES) {
-      const L = this.dsp.MODEL_SAMPLES;
-      let peak = 0;
-      for (let i = 0; i < stereoPlanar.length; i++) {
-        const a = Math.abs(stereoPlanar[i]);
-        if (a > peak) peak = a;
-      }
-      if (peak <= 1e-5) return new Float32Array(6 * 2 * L);
-      const specIn = this.spec.forward(stereoPlanar);
-      const feeds = {
-        mix: new this.ort.Tensor('float32', stereoPlanar, [1, 2, L]),
-        spec_in: new this.ort.Tensor('float32', specIn, [1, 4, 2048, 336]),
-      };
-      const res = await this.session.run(feeds);
-      const specOut = res.spec_out.data;
-      const waveOut = res.wave_out.data;
-      const sStart = Math.max(0, Math.min(L, startSample | 0));
-      const sEnd = Math.max(sStart, Math.min(L, endSample | 0));
-      const stemsF = this.spec.inverse(specOut, sStart, sEnd); // [6, 2, L] (exact inside [sStart, sEnd))
-      if (!this._sixOrdered) this._sixOrdered = new Float32Array(6 * 2 * L);
-      const ordered = this._sixOrdered;
-      const stemStride = 2 * L;
-      const order = this.dsp.STEM_ORDER;
-      for (let dstStem = 0; dstStem < 6; dstStem++) {
-        const srcStem = order[dstStem];
-        const dstL = dstStem * stemStride;
-        const srcL = srcStem * stemStride;
-        const dstR = dstL + L;
-        const srcR = srcL + L;
-        for (let i = sStart; i < sEnd; i++) {
-          ordered[dstL + i] = waveOut[srcL + i] + stemsF[srcL + i];
-          ordered[dstR + i] = waveOut[srcR + i] + stemsF[srcR + i];
+      return this._runSerialized(async () => {
+        if (this.closed) throw new Error('closed');
+        const L = this.dsp.MODEL_SAMPLES;
+        let peak = 0;
+        for (let i = 0; i < stereoPlanar.length; i++) {
+          const a = Math.abs(stereoPlanar[i]);
+          if (a > peak) peak = a;
         }
-      }
-      return ordered;
+        if (peak <= 1e-5) return new Float32Array(6 * 2 * L);
+        const specIn = this.spec.forward(stereoPlanar);
+        const feeds = {
+          mix: new this.ort.Tensor('float32', stereoPlanar, [1, 2, L]),
+          spec_in: new this.ort.Tensor('float32', specIn, [1, 4, 2048, 336]),
+        };
+        const res = await this.session.run(feeds);
+        const specOut = res.spec_out.data;
+        const waveOut = res.wave_out.data;
+        const sStart = Math.max(0, Math.min(L, startSample | 0));
+        const sEnd = Math.max(sStart, Math.min(L, endSample | 0));
+        const stemsF = this.spec.inverse(specOut, sStart, sEnd); // [6, 2, L] (exact inside [sStart, sEnd))
+        if (!this._sixOrdered) this._sixOrdered = new Float32Array(6 * 2 * L);
+        const ordered = this._sixOrdered;
+        const stemStride = 2 * L;
+        const order = this.dsp.STEM_ORDER;
+        for (let dstStem = 0; dstStem < 6; dstStem++) {
+          const srcStem = order[dstStem];
+          const dstL = dstStem * stemStride;
+          const srcL = srcStem * stemStride;
+          const dstR = dstL + L;
+          const srcR = srcL + L;
+          for (let i = sStart; i < sEnd; i++) {
+            ordered[dstL + i] = waveOut[srcL + i] + stemsF[srcL + i];
+            ordered[dstR + i] = waveOut[srcR + i] + stemsF[srcR + i];
+          }
+        }
+        return ordered;
+      });
     }
 
     async close() {
       if (this.closed) return;
       this.closed = true;
+      try { await this._inFlight.catch(() => {}); } catch {}
       try { await this.session.release(); } catch {}
     }
   }
@@ -784,23 +798,49 @@
     let loadingBranch = false;
     let closed = false;
 
-    function spawnBranch(name) {
+    let fatalError = null;
+    function spawnBranch(name, branchIndex) {
       return new Promise((resolve, reject) => {
         const w = new Worker(workerUrl, { type: 'module' });
         let nextId = 1;
         let initTimer;
+        let dead = false;
         const pending = new Map();
+        const failRuntime = (err) => {
+          if (dead) return;
+          dead = true;
+          clearTimeout(initTimer);
+          branches.delete(api);
+          for (const { rej } of pending.values()) rej(err);
+          pending.clear();
+          try { w.terminate(); } catch {}
+          if (Number.isInteger(branchIndex) && workers[branchIndex] === api) {
+            workers[branchIndex] = undefined;
+            if (branchIndex !== 2) failedBranches.add(branchIndex);
+          }
+          if (cb.onError) cb.onError(err);
+          else if (!fatalError) fatalError = err;
+        };
         const api = {
           name,
           worker: w,
           run(audioCopy, reset) {
+            if (dead) return Promise.reject(new Error(`Worker ${name} failed`));
             return new Promise((res, rej) => {
               const id = nextId++;
               pending.set(id, { res, rej });
-              w.postMessage({ type: 'run', id, reset: !!reset, audio: audioCopy.buffer }, [audioCopy.buffer]);
+              try {
+                w.postMessage({ type: 'run', id, reset: !!reset, audio: audioCopy.buffer }, [audioCopy.buffer]);
+              } catch (err) {
+                pending.delete(id);
+                failRuntime(err instanceof Error ? err : new Error(String(err)));
+                rej(err);
+              }
             });
           },
           close(error = new Error('Worker closed before initialization')) {
+            if (dead) return;
+            dead = true;
             clearTimeout(initTimer);
             branches.delete(api);
             reject(error);
@@ -815,7 +855,7 @@
         w.onerror = (e) => {
           const err = new Error(e?.message || `Worker ${name} failed`);
           if (!initialized) api.close(err);
-          else cb.onError?.(err);
+          else failRuntime(err);
         };
         w.onmessage = ({ data }) => {
           if (data.type === 'ready') {
@@ -832,7 +872,7 @@
           } else if (data.type === 'error') {
             const err = new Error(data.message || `Worker ${name} error`);
             if (!initialized) api.close(err);
-            else cb.onError?.(err);
+            else failRuntime(err);
           }
         };
         try {
@@ -846,7 +886,7 @@
     cb.onStatus?.('Starting Fast mode…');
     // The default karaoke mix needs only the vocal model.
     try {
-      workers[2] = await spawnBranch(branchFiles[2]);
+      workers[2] = await spawnBranch(branchFiles[2], 2);
       lastUsedAt[2] = performance.now();
     } catch (error) {
       for (const branch of branches) branch.close();
@@ -862,7 +902,7 @@
       loadingBranch = true;
       const name = branchFiles[index];
       cb.onStatus?.(`Preparing the ${name} stem…`);
-      spawnBranch(name).then(worker => {
+      spawnBranch(name, index).then(worker => {
         if (closed) worker.close();
         else {
           workers[index] = worker;
@@ -985,9 +1025,20 @@
       delayMs: 116, // 5120 frames (~0.116s) — smooth against JS timer jitter, zero video sync overlay needed
       setCallbacks(next) {
         cb = { ...cb, ...next };
+        if (fatalError && cb.onError) {
+          const err = fatalError;
+          fatalError = null;
+          cb.onError(err);
+        }
       },
       send(arrayBuffer) {
         if (closed) return;
+        if (fatalError) {
+          const err = fatalError;
+          fatalError = null;
+          cb.onError?.(err);
+          return;
+        }
         const view = new DataView(arrayBuffer);
         const frame = view.getInt32(0, true);
         const mask = view.getUint32(4, true);

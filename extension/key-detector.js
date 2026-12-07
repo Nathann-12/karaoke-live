@@ -632,6 +632,7 @@
                   // Re-anchor song accumulator to the new modulated key
                   this.songHpcp36.set(this.recentHpcp36);
                   this.songBass36.set(this.recentBass36);
+                  this.bassTransitions.fill(0);
                   this.modPendingId = null;
                   this.modPendingCount = 0;
                 }

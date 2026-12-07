@@ -54,6 +54,7 @@
   let audioCtx = null;
   let pitchWorkletReady = false;
   let pitchNode = null;
+  let pitchNodePromise = null;
   let playbackRequest = 0;
   let semitones = 0;
   let detectedKey = null;
@@ -192,6 +193,12 @@
     } finally {
       await tmpCtx.close().catch(() => {});
     }
+    if (!Number.isFinite(decoded.duration) || decoded.length === 0) {
+      throw new Error('Audio file contains no playable audio.');
+    }
+    if (decoded.duration > 15 * 60) {
+      throw new Error('This file exceeds 15 minutes. Choose a shorter clip.');
+    }
     if (decoded.sampleRate === 44100 && decoded.numberOfChannels >= 2) {
       return {
         left: decoded.getChannelData(0).slice(),
@@ -280,29 +287,38 @@
       audioCtx = new AudioContext({ sampleRate: 44100, latencyHint: 'interactive' });
       pitchWorkletReady = false;
       pitchNode = null;
+      pitchNodePromise = null;
     }
     return audioCtx;
   }
 
-  async function ensurePitchNode(ctx) {
-    if (pitchNode) return pitchNode;
-    if (!pitchWorkletReady) {
-      const getUrl = (p) => (typeof chrome !== 'undefined' && chrome.runtime?.getURL) ? chrome.runtime.getURL(p) : './' + p;
-      await ctx.audioWorklet.addModule(getUrl('dsp.js'));
-      await ctx.audioWorklet.addModule(getUrl('pitch-shifter.js'));
-      await ctx.audioWorklet.addModule(getUrl('pitch-worklet.js'));
-      pitchWorkletReady = true;
-    }
-    if (pitchNode) return pitchNode;
-    pitchNode = new AudioWorkletNode(ctx, 'karaoke-pitch-shifter', {
-      numberOfInputs: 1,
-      numberOfOutputs: 1,
-      outputChannelCount: [2],
-      channelCount: 2,
-      processorOptions: { semitones },
+  function ensurePitchNode(ctx) {
+    if (pitchNode) return Promise.resolve(pitchNode);
+    if (pitchNodePromise) return pitchNodePromise;
+    pitchNodePromise = (async () => {
+      if (!pitchWorkletReady) {
+        const getUrl = (p) => (typeof chrome !== 'undefined' && chrome.runtime?.getURL) ? chrome.runtime.getURL(p) : './' + p;
+        await ctx.audioWorklet.addModule(getUrl('dsp.js'));
+        await ctx.audioWorklet.addModule(getUrl('pitch-shifter.js'));
+        await ctx.audioWorklet.addModule(getUrl('pitch-worklet.js'));
+        pitchWorkletReady = true;
+      }
+      if (!pitchNode) {
+        pitchNode = new AudioWorkletNode(ctx, 'karaoke-pitch-shifter', {
+          numberOfInputs: 1,
+          numberOfOutputs: 1,
+          outputChannelCount: [2],
+          channelCount: 2,
+          processorOptions: { semitones },
+        });
+        pitchNode.connect(ctx.destination);
+      }
+      return pitchNode;
+    })().catch((err) => {
+      pitchNodePromise = null;
+      throw err;
     });
-    pitchNode.connect(ctx.destination);
-    return pitchNode;
+    return pitchNodePromise;
   }
 
   function renderStudioKey() {
@@ -428,6 +444,7 @@
         updateTimeUi();
       }
     };
+    if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
     tickUi();
   }
 
@@ -577,7 +594,7 @@
     else { offsetSec = target; updateTimeUi(); }
   });
 
-  setABtn.addEventListener('click', () => { loopA = currentPlaybackSec(); if (loopB !== null && loopB <= loopA) loopB = null; updateAbInfo(); });
+  setABtn.addEventListener('click', () => { loopA = currentPlaybackSec(); if (loopB !== null && loopB <= loopA + 0.2) loopB = null; updateAbInfo(); });
   setBBtn.addEventListener('click', () => { const t = currentPlaybackSec(); if (loopA === null) loopA = 0; if (t > loopA + 0.2) { loopB = t; updateAbInfo(); } });
   clearABBtn.addEventListener('click', () => { loopA = null; loopB = null; updateAbInfo(); });
 

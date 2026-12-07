@@ -65,12 +65,16 @@ function renderKeyAndTranspose() {
   }
 }
 
+let transposePending = 0;
 function setTranspose(next) {
   const clamped = Math.max(-6, Math.min(6, Math.round(next)));
   if (clamped === semitones) return;
   semitones = clamped;
   renderKeyAndTranspose();
-  send("transpose", { semitones }).catch(refresh);
+  transposePending++;
+  send("transpose", { semitones })
+    .catch(refresh)
+    .finally(() => { transposePending = Math.max(0, transposePending - 1); });
 }
 
 function send(type, fields) {
@@ -151,12 +155,13 @@ function pushMixSoon() {
 
 function render(result) {
   const wasActive = active;
+  const prevMode = activeMode;
   active = !!result.active;
   const modeNow = active ? normalizeMode(result.mode) : selectedMode;
   activeMode = modeNow;
   if (active) selectedMode = modeNow;
 
-  if (active && (!wasActive || pending) && Array.isArray(result.mix)) {
+  if (active && (!wasActive || pending || modeNow !== prevMode) && Array.isArray(result.mix)) {
     for (let i = 0; i < 6; i++) {
       mix[i] = result.mix[i] ?? (i === 2 ? 0 : 1);
     }
@@ -177,7 +182,7 @@ function render(result) {
   setupPanel.hidden = active;
   mixer.hidden = !active;
   if (active) {
-    if (Number.isFinite(result.semitones)) semitones = result.semitones;
+    if (Number.isFinite(result.semitones) && transposePending === 0) semitones = result.semitones;
     detectedKey = result.detectedKey || null;
     renderKeyAndTranspose();
     updatePresetHighlight();

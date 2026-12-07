@@ -60,7 +60,7 @@ class LiveMixer extends AudioWorkletProcessor {
     this.cacheSlots.clear();
     this.cacheSamplePos = startSlot * packetFrames;
     this.cacheEndSample = (endSlot + 1) * packetFrames;
-    this.cacheRequestedUpTo = startSlot;
+    this.cacheRequestedUpTo = startSlot + 60;
     this.correctionLeft = 0;
     this.correctionRight = 0;
     this.blend = 1;
@@ -92,8 +92,8 @@ class LiveMixer extends AudioWorkletProcessor {
       this.cacheSamplePos = Math.max(0, Math.round(targetSamplePos));
       this.pauseGain = Math.min(this.pauseGain, 0.2);
       const curSlot = Math.floor(this.cacheSamplePos / packetFrames);
-      if (curSlot + 40 > this.cacheRequestedUpTo || curSlot < this.cacheRequestedUpTo - 120) {
-        this.cacheRequestedUpTo = curSlot;
+      if (!this.cacheSlots.has(curSlot) || curSlot + 40 > this.cacheRequestedUpTo || curSlot < this.cacheRequestedUpTo - 120) {
+        this.cacheRequestedUpTo = curSlot + 60;
         this.port.postMessage({ type: "cache-need", fromSlot: curSlot });
       }
     }
@@ -295,13 +295,12 @@ class LiveMixer extends AudioWorkletProcessor {
       this.frame++;
       if (packetSlot + 1 === packetFrames) {
         const [drums, bass, vocals, other] = gains;
-        const extraSix = stemCount > 4
-          ? (((gains[4] < 0.999 || mix[4] < 1) ? 16 : 0) | ((gains[5] < 0.999 || mix[5] < 1) ? 32 : 0))
-          : 0;
-        const mask = (other < 0.999 || mix[3] < 1 ? 7 :
+        const needsAllStems = other < 0.999 || mix[3] < 1 ||
+          (stemCount > 4 && (gains[4] < 0.999 || mix[4] < 1 || gains[5] < 0.999 || mix[5] < 1));
+        const mask = needsAllStems ? 7 :
           ((drums < 0.999 || mix[0] < 1) ? 1 : 0) |
           ((bass < 0.999 || mix[1] < 1) ? 2 : 0) |
-          ((vocals < 0.999 || mix[2] < 1) ? 4 : 0)) | extraSix;
+          ((vocals < 0.999 || mix[2] < 1) ? 4 : 0);
         this.pending.header.setUint32(4, mask, true);
         this.port.postMessage(this.pending.bytes, [this.pending.bytes]);
         this.pending = this.makePacket();

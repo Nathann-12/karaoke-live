@@ -20,4 +20,12 @@ class DiagnosticsTests(unittest.TestCase):
         self.assertIsNone(parse_telemetry('x'*5000))
         self.assertIsNone(parse_telemetry('{"type":"bad"}'))
         self.assertIsNone(parse_telemetry('{broken'))
+    def test_error_type_preserved_and_string_directory_supported(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log=Diagnostics('hd',directory=folder)
+            log.event('inference_failed',error_type='RuntimeError')
+            log.event('inference_failed',error_type='bad value with spaces')
+            rows=[json.loads(line) for line in log.path.read_text(encoding='utf8').splitlines()]
+            self.assertEqual(rows[0]['error_type'],'RuntimeError')
+            self.assertNotIn('error_type',rows[1])
 if __name__=='__main__': unittest.main()

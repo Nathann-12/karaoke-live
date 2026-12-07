@@ -88,8 +88,8 @@
   async function readBundledSix() {
     const info = await getBundledSixInfo();
     if (!info) return null;
-    const response = await fetch(chrome.runtime.getURL(SIX_BUNDLE_DIR + CATALOG.six.name));
-    if (!response.ok) throw new Error('The bundled six-stem model is missing. Extract the entire ZIP and reload the extension.');
+    const response = await fetch(chrome.runtime.getURL(SIX_BUNDLE_DIR + CATALOG.six.name)).catch(() => null);
+    if (!response?.ok) throw new Error('The bundled six-stem model is missing. Extract the entire ZIP and reload the extension.');
     const bytes = new Uint8Array(await response.arrayBuffer());
     if (bytes.byteLength !== info.size || await sha256Hex(bytes) !== info.sha256) {
       throw new Error('The bundled six-stem model failed verification. Download the ZIP again.');
@@ -175,7 +175,7 @@
     }
     onProgress?.({ stage: 'verify', pct: 100 });
     const hash = await sha256Hex(bytes);
-    if (spec?.sha256 && !customUrl && hash !== spec.sha256) {
+    if (spec?.sha256 && hash !== spec.sha256) {
       throw new Error('Model SHA-256 verification failed. The file may be damaged.');
     }
     await saveModel(id, bytes, { sha256: hash, source: 'download' });

@@ -90,7 +90,8 @@ def prepare_core_model(full_path=None):
     try:
         return extract_core_model(full_path, core_path, source_digest=MODEL_SHA256)
     except Exception as error:
-        if core_path.is_file():
+        marker = core_path.with_suffix('.meta')
+        if core_path.is_file() and marker.is_file() and marker.read_text(encoding='utf8').strip().startswith('v2:'):
             return core_path
         print(f'Core extraction unavailable ({error}); using full ONNX graph.', flush=True)
         return full_path
@@ -117,7 +118,7 @@ class SixModel:
         self._spectro = None
         self._core_path = None
         self._dml_device_id = None
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self.session = None
 
         path_obj = Path(path)
@@ -328,56 +329,71 @@ class SixModel:
                 opts.enable_mem_pattern = False
                 opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
                 opts.inter_op_num_threads = 1
-                self.session = ort.InferenceSession(
+                sess = ort.InferenceSession(
                     str(self._core_path),
                     sess_options=opts,
                     providers=[('DmlExecutionProvider', {'device_id': self._dml_device_id}), 'CPUExecutionProvider'],
                 )
+                if 'DmlExecutionProvider' not in sess.get_providers():
+                    raise RuntimeError('DirectML provider unavailable on re-attach')
+                self.session = sess
 
     def warm_for_live(self):
         """Warm a re-created GPU session before accepting a real-time stream."""
-        self.ensure_loaded()
-        if not self._core:
-            return
-        ok, reason, warm_s = self._self_test_current_backend()
-        if not ok:
-            raise RuntimeError('Six-stem model verification failed: ' + reason)
-        if self.backend_name.startswith('dml:') and warm_s < 1.0:
-            self.left_packets, self.step_packets = FAST_LEFT_PACKETS, FAST_STEP_PACKETS
-            self.recommended_delay_ms = 5500
-        else:
-            self.left_packets, self.step_packets = EDGE_PACKETS, STEP_PACKETS
-            self.recommended_delay_ms = 10500 if warm_s < 2.6 else 14000
-        self.left_pad_start = True
-        self.deadline_ms = round(self.step_packets * PACKET_FRAMES * 1000 / 44100)
+        with self._lock:
+            try:
+                self.ensure_loaded()
+                if not self._core:
+                    return
+                ok, reason, warm_s = self._self_test_current_backend()
+                if not ok:
+                    raise RuntimeError('Six-stem model verification failed: ' + reason)
+            except Exception as error:
+                if self.backend_name.startswith('dml:') and self._core_path is not None:
+                    self._fallback_to_cpu_runtime(str(error))
+                    ok, reason, warm_s = self._self_test_current_backend()
+                    if not ok:
+                        raise RuntimeError('Six-stem fallback verification failed: ' + reason)
+                else:
+                    raise
+            if self.backend_name.startswith('dml:') and warm_s < 1.0:
+                self.left_packets, self.step_packets = FAST_LEFT_PACKETS, FAST_STEP_PACKETS
+                self.recommended_delay_ms = 5500
+            else:
+                self.left_packets, self.step_packets = EDGE_PACKETS, STEP_PACKETS
+                self.recommended_delay_ms = 10500 if warm_s < 2.6 else 14000
+            self.left_pad_start = True
+            self.deadline_ms = round(self.step_packets * PACKET_FRAMES * 1000 / 44100)
 
     def _fallback_to_cpu_runtime(self, reason):
-        print(f'Six-stem backend {self.backend_name} runtime error ({reason}); switching to CPU.', flush=True)
-        self._dml_device_id = None
-        ok, _ = self._try_openvino(self._core_path)
-        if not ok:
-            self._init_ort_cpu(self._core_path, is_core=True)
+        with self._lock:
+            print(f'Six-stem backend {self.backend_name} runtime error ({reason}); switching to CPU.', flush=True)
+            self._dml_device_id = None
+            ok, _ = self._try_openvino(self._core_path)
+            if not ok:
+                self._init_ort_cpu(self._core_path, is_core=True)
 
     def separate(self, audio):
-        x = np.ascontiguousarray(audio[None, :, :MODEL_SAMPLES], dtype=np.float32)
-        self.last_silent = bool(np.max(np.abs(x)) <= 1e-5)
-        if self.last_silent:
-            return np.zeros((6, 2, MODEL_SAMPLES), np.float32)
-        self.ensure_loaded()
-        if not self._core:
-            stems = self.session.run(['stems'], {'mix': x})[0][0]
-            return stems[STEM_ORDER]
-        z = self._spectro.forward(x)
-        try:
-            stems = self._run_core_raw(x, z)
-            if not np.isfinite(stems).all():
-                raise ValueError('non-finite separation output')
-            return stems
-        except Exception as error:
-            if self.backend_name.startswith('dml:') and self._core_path is not None:
-                self._fallback_to_cpu_runtime(str(error))
-                return self._run_core_raw(x, z)
-            raise
+        with self._lock:
+            x = np.ascontiguousarray(audio[None, :, :MODEL_SAMPLES], dtype=np.float32)
+            self.last_silent = bool(np.max(np.abs(x)) <= 1e-5)
+            if self.last_silent:
+                return np.zeros((6, 2, MODEL_SAMPLES), np.float32)
+            self.ensure_loaded()
+            if not self._core:
+                stems = self.session.run(['stems'], {'mix': x})[0][0]
+                return stems[STEM_ORDER]
+            z = self._spectro.forward(x)
+            try:
+                stems = self._run_core_raw(x, z)
+                if not np.isfinite(stems).all():
+                    raise ValueError('non-finite separation output')
+                return stems
+            except Exception as error:
+                if self.backend_name.startswith('dml:') and self._core_path is not None:
+                    self._fallback_to_cpu_runtime(str(error))
+                    return self._run_core_raw(x, z)
+                raise
 
 
 async def serve_six(model, port=46239):
@@ -389,85 +405,82 @@ async def serve_six(model, port=46239):
             await socket.close(1013, 'Another tab is using the mixer')
             return
         active = True
-        if hasattr(model, 'warm_for_live'):
-            try:
-                await socket.send('loading:six')
-                await asyncio.to_thread(model.warm_for_live)
-            except Exception as error:
-                print(f'Six-stem warmup failed: {error}', flush=True)
+        task = None
+        log = None
+        try:
+            if hasattr(model, 'warm_for_live'):
                 try:
+                    await socket.send('loading:six')
+                    await asyncio.to_thread(model.warm_for_live)
+                except Exception as error:
+                    print(f'Six-stem warmup failed: {error}', flush=True)
                     await socket.close(1011, 'Six-stem warmup failed')
-                finally:
-                    active = False
-                    if hasattr(model, 'release_idle'):
-                        model.release_idle()
-                return
-        left_packets = int(getattr(model, 'left_packets', EDGE_PACKETS))
-        step_packets = int(getattr(model, 'step_packets', STEP_PACKETS))
-        left_pad_start = bool(getattr(model, 'left_pad_start', False))
-        stream = SixWindow(left_packets=left_packets, step_packets=step_packets, left_pad_start=left_pad_start)
-        queue = asyncio.Queue(maxsize=2)
-        generation = 0
-        log = Diagnostics('six')
-        backend = getattr(model, 'backend_name', None)
-        log.event('session_start', backend=backend)
+                    return
+            left_packets = int(getattr(model, 'left_packets', EDGE_PACKETS))
+            step_packets = int(getattr(model, 'step_packets', STEP_PACKETS))
+            left_pad_start = bool(getattr(model, 'left_pad_start', False))
+            stream = SixWindow(left_packets=left_packets, step_packets=step_packets, left_pad_start=left_pad_start)
+            queue = asyncio.Queue(maxsize=2)
+            generation = 0
+            log = Diagnostics('six')
+            backend = getattr(model, 'backend_name', None)
+            log.event('session_start', backend=backend)
 
-        async def worker():
-            prev_tail = None
-            expected_start = None
-            begin = left_packets * PACKET_FRAMES
-            step_samples = step_packets * PACKET_FRAMES
-            xfade_samples = XFADE_PACKETS * PACKET_FRAMES
-            while True:
-                item_gen, start, window = await queue.get()
-                if item_gen != generation:
-                    prev_tail = None
-                    expected_start = None
-                    queue.task_done()
-                    continue
-                started = time.perf_counter()
-                stems = await asyncio.to_thread(model.separate, window)
-                inference_ms = round((time.perf_counter() - started) * 1000, 1)
-                if item_gen != generation:
-                    prev_tail = None
-                    expected_start = None
-                    queue.task_done()
-                    continue
-                log.event(
-                    'inference',
-                    frame=start,
-                    inference_ms=inference_ms,
-                    queue_depth=queue.qsize(),
-                    silence=getattr(model, 'last_silent', False),
-                    backend=getattr(model, 'backend_name', None),
-                )
-                await socket.send('performance:' + str(inference_ms))
-                chunk = stems[:, :, begin:begin + step_samples]
-                if expected_start == start and prev_tail is not None:
-                    chunk = crossfade_window(prev_tail, chunk, xfade_samples)
-                tail_end = begin + step_samples + xfade_samples
-                prev_tail = stems[:, :, begin + step_samples:tail_end].copy() if tail_end <= stems.shape[2] else None
-                expected_start = start + step_samples
-                for i in range(step_packets):
+            async def worker():
+                prev_tail = None
+                expected_start = None
+                begin = left_packets * PACKET_FRAMES
+                step_samples = step_packets * PACKET_FRAMES
+                xfade_samples = XFADE_PACKETS * PACKET_FRAMES
+                while True:
+                    item_gen, start, window = await queue.get()
                     if item_gen != generation:
                         prev_tail = None
                         expected_start = None
-                        break
-                    span = slice(i * PACKET_FRAMES, (i + 1) * PACKET_FRAMES)
-                    await socket.send(HEADER.pack(start + i * PACKET_FRAMES) + np.ascontiguousarray(chunk[:, :, span]).tobytes())
-                queue.task_done()
+                        queue.task_done()
+                        continue
+                    started = time.perf_counter()
+                    stems = await asyncio.to_thread(model.separate, window)
+                    inference_ms = round((time.perf_counter() - started) * 1000, 1)
+                    if item_gen != generation:
+                        prev_tail = None
+                        expected_start = None
+                        queue.task_done()
+                        continue
+                    log.event(
+                        'inference',
+                        frame=start,
+                        inference_ms=inference_ms,
+                        queue_depth=queue.qsize(),
+                        silence=getattr(model, 'last_silent', False),
+                        backend=getattr(model, 'backend_name', None),
+                    )
+                    await socket.send('performance:' + str(inference_ms))
+                    chunk = stems[:, :, begin:begin + step_samples]
+                    if expected_start == start and prev_tail is not None:
+                        chunk = crossfade_window(prev_tail, chunk, xfade_samples)
+                    tail_end = begin + step_samples + xfade_samples
+                    prev_tail = stems[:, :, begin + step_samples:tail_end].copy() if tail_end <= stems.shape[2] else None
+                    expected_start = start + step_samples
+                    for i in range(step_packets):
+                        if item_gen != generation:
+                            prev_tail = None
+                            expected_start = None
+                            break
+                        span = slice(i * PACKET_FRAMES, (i + 1) * PACKET_FRAMES)
+                        await socket.send(HEADER.pack(start + i * PACKET_FRAMES) + np.ascontiguousarray(chunk[:, :, span]).tobytes())
+                    queue.task_done()
 
-        async def run_worker():
-            try:
-                await worker()
-            except ConnectionClosed:
-                pass
-            except Exception as error:
-                log.event('inference_failed', error_type=type(error).__name__)
-                await socket.close(1011, 'Six-stem inference failed')
+            async def run_worker():
+                try:
+                    await worker()
+                except ConnectionClosed:
+                    pass
+                except Exception as error:
+                    log.event('inference_failed', error_type=type(error).__name__)
+                    await socket.close(1011, 'Six-stem inference failed')
 
-        task = asyncio.create_task(run_worker())
-        try:
+            task = asyncio.create_task(run_worker())
             await socket.send('ready:six')
             delay_ms = int(getattr(model, 'recommended_delay_ms', 14000))
             deadline_ms = int(getattr(model, 'deadline_ms', round(step_packets * PACKET_FRAMES * 1000 / 44100)))
@@ -486,7 +499,7 @@ async def serve_six(model, port=46239):
                     break
                 frame, mask = INPUT.unpack_from(packet)
                 audio = np.frombuffer(packet, dtype='<f4', offset=INPUT.size).reshape(2, PACKET_FRAMES)
-                if frame < 0 or mask > 7 or not np.isfinite(audio).all():
+                if frame < 0 or mask > 63 or not np.isfinite(audio).all():
                     log.event('invalid_audio')
                     await socket.close(1003, 'Invalid audio samples')
                     break
@@ -510,15 +523,19 @@ async def serve_six(model, port=46239):
         except ConnectionClosed:
             pass
         finally:
-            task.cancel()
             try:
-                await task
-            except (asyncio.CancelledError, ConnectionClosed):
-                pass
-            active = False
-            if hasattr(model, 'release_idle'):
-                model.release_idle()
-            log.event('session_end')
+                if task is not None:
+                    task.cancel()
+                    try:
+                        await task
+                    except (asyncio.CancelledError, ConnectionClosed):
+                        pass
+                if hasattr(model, 'release_idle'):
+                    await asyncio.to_thread(model.release_idle)
+            finally:
+                active = False
+                if log is not None:
+                    log.event('session_end')
 
     async with serve(handle, '127.0.0.1', port, origins=ALLOWED_ORIGINS, compression=None, max_size=INPUT_BYTES, max_queue=16):
         print('Six-stem mixer ready.', flush=True)
@@ -528,7 +545,8 @@ async def serve_six(model, port=46239):
 if __name__ == '__main__':
     ort.disable_telemetry_events()
     disable_windows_ecoqos()
-    model = SixModel(prepare_core_model())
+    entry_model = prepare_model() if os.environ.get('KARAOKE_SIX_LEGACY_FULL') == '1' else prepare_core_model()
+    model = SixModel(entry_model)
     if not model._core:
         print('Warming up six-stem model...', flush=True)
         model.separate(np.full((2, WINDOW_PACKETS * PACKET_FRAMES), 1e-4, np.float32))

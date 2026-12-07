@@ -70,25 +70,29 @@ class MDX:
         options = ort.SessionOptions()
         options.enable_mem_pattern = False
         options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+        self._lock = threading.Lock()
         self.session = ort.InferenceSession(str(model), sess_options=options, providers=['DmlExecutionProvider', 'CPUExecutionProvider'])
+        if 'DmlExecutionProvider' not in self.session.get_providers():
+            raise RuntimeError('DirectML GPU runtime unavailable; falling back is disabled for real-time HD')
         self.win = signal.windows.hann(6144, sym=False).astype(np.float32)
         self.total = 1024 * 255
         self.input_name = self.session.get_inputs()[0].name
 
     def separate(self, audio):
-        padded = np.zeros((2, self.total), np.float32)
-        padded[:, :audio.shape[1]] = audio
-        _, _, spec = signal.stft(padded, fs=44100, window=self.win, nperseg=6144,
-                                  noverlap=5120, boundary='zeros', padded=False, axis=-1)
-        spec *= self.win.sum()
-        x = np.stack([spec[0].real, spec[0].imag, spec[1].real, spec[1].imag])[None, :, :3072, :256]
-        y = self.session.run(None, {self.input_name: np.ascontiguousarray(x, dtype=np.float32)})[0][0]
-        outspec = np.zeros((2, 3073, 256), np.complex64)
-        outspec[0, :3072] = y[0] + 1j * y[1]
-        outspec[1, :3072] = y[2] + 1j * y[3]
-        _, accompaniment = signal.istft(outspec / self.win.sum(), fs=44100, window=self.win,
-                                         nperseg=6144, noverlap=5120, boundary=True)
-        return audio - accompaniment[:, :audio.shape[1]]
+        with self._lock:
+            padded = np.zeros((2, self.total), np.float32)
+            padded[:, :audio.shape[1]] = audio
+            _, _, spec = signal.stft(padded, fs=44100, window=self.win, nperseg=6144,
+                                      noverlap=5120, boundary='zeros', padded=False, axis=-1)
+            spec *= self.win.sum()
+            x = np.stack([spec[0].real, spec[0].imag, spec[1].real, spec[1].imag])[None, :, :3072, :256]
+            y = self.session.run(None, {self.input_name: np.ascontiguousarray(x, dtype=np.float32)})[0][0]
+            outspec = np.zeros((2, 3073, 256), np.complex64)
+            outspec[0, :3072] = y[0] + 1j * y[1]
+            outspec[1, :3072] = y[2] + 1j * y[3]
+            _, accompaniment = signal.istft(outspec / self.win.sum(), fs=44100, window=self.win,
+                                             nperseg=6144, noverlap=5120, boundary=True)
+            return audio - accompaniment[:, :audio.shape[1]]
 
 async def serve_audio(model, port=46238):
     active = False
@@ -98,34 +102,45 @@ async def serve_audio(model, port=46238):
             await socket.close(1013, 'Another tab is using the mixer')
             return
         active = True
-        log = Diagnostics('hd')
-        log.event('session_start')
-        stream = WindowStream()
-        queue = asyncio.Queue(maxsize=2)
-        async def worker():
-            while True:
-                start, window = await queue.get()
-                started = time.perf_counter()
-                vocal = await asyncio.to_thread(model.separate, window)
-                log.event('inference',frame=start,inference_ms=round((time.perf_counter()-started)*1000,1),queue_depth=queue.qsize())
-                begin = EDGE_PACKETS * PACKET_FRAMES
-                for i in range(STEP_PACKETS):
-                    span = slice(begin + i * PACKET_FRAMES, begin + (i + 1) * PACKET_FRAMES)
-                    stems = np.zeros((4, 2, PACKET_FRAMES), np.float32)
-                    stems[2] = vocal[:, span]
-                    await socket.send(HEADER.pack(start + i * PACKET_FRAMES) + stems.tobytes())
-                queue.task_done()
-        async def run_worker():
-            try:
-                await worker()
-            except ConnectionClosed:
-                pass
-            except Exception as error:
-                log.event('inference_failed', error_type=type(error).__name__)
-                await socket.close(1011, 'HD inference failed')
-
-        task = asyncio.create_task(run_worker())
+        task = None
+        log = None
         try:
+            log = Diagnostics('hd')
+            log.event('session_start')
+            stream = WindowStream()
+            queue = asyncio.Queue(maxsize=2)
+            generation = 0
+            async def worker():
+                while True:
+                    item_gen, start, window = await queue.get()
+                    if item_gen != generation:
+                        queue.task_done()
+                        continue
+                    started = time.perf_counter()
+                    vocal = await asyncio.to_thread(model.separate, window)
+                    if item_gen != generation:
+                        queue.task_done()
+                        continue
+                    log.event('inference',frame=start,inference_ms=round((time.perf_counter()-started)*1000,1),queue_depth=queue.qsize())
+                    begin = EDGE_PACKETS * PACKET_FRAMES
+                    for i in range(STEP_PACKETS):
+                        if item_gen != generation:
+                            break
+                        span = slice(begin + i * PACKET_FRAMES, begin + (i + 1) * PACKET_FRAMES)
+                        stems = np.zeros((4, 2, PACKET_FRAMES), np.float32)
+                        stems[2] = vocal[:, span]
+                        await socket.send(HEADER.pack(start + i * PACKET_FRAMES) + stems.tobytes())
+                    queue.task_done()
+            async def run_worker():
+                try:
+                    await worker()
+                except ConnectionClosed:
+                    pass
+                except Exception as error:
+                    log.event('inference_failed', error_type=type(error).__name__)
+                    await socket.close(1011, 'HD inference failed')
+
+            task = asyncio.create_task(run_worker())
             await socket.send('ready:hd')
             async for packet in socket:
                 if isinstance(packet,str):
@@ -147,23 +162,40 @@ async def serve_audio(model, port=46238):
                 await socket.send(b'')
                 if stream.expected is not None and frame != stream.expected:
                     log.event('input_discontinuity',frame=frame,expected_frame=stream.expected)
+                    generation += 1
+                    while not queue.empty():
+                        try:
+                            queue.get_nowait()
+                            queue.task_done()
+                        except asyncio.QueueEmpty:
+                            break
                 ready = stream.push(frame, audio)
                 if ready:
                     if queue.full() or task.done():
                         log.event('processor_overload',queue_depth=queue.qsize())
                         await socket.close(1013, 'GPU cannot keep up')
                         break
-                    queue.put_nowait(ready)
+                    queue.put_nowait((generation, ready[0], ready[1]))
         except ConnectionClosed:
             pass
         finally:
-            task.cancel()
             try:
-                await task
-            except (asyncio.CancelledError, ConnectionClosed):
-                pass
-            active = False
-            log.event('session_end')
+                if task is not None:
+                    task.cancel()
+                    try:
+                        await task
+                    except (asyncio.CancelledError, ConnectionClosed):
+                        pass
+                lock = getattr(model, '_lock', None)
+                if lock is not None:
+                    def _sync_idle():
+                        with lock:
+                            return None
+                    await asyncio.to_thread(_sync_idle)
+            finally:
+                active = False
+                if log is not None:
+                    log.event('session_end')
     async with serve(handle, '127.0.0.1', port, origins=ALLOWED_ORIGINS, compression=None, max_size=INPUT_BYTES, max_queue=16):
         print('HD karaoke ready. Open YouTube and start the extension.', flush=True)
         await asyncio.Future()
