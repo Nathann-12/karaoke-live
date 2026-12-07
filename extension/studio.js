@@ -309,12 +309,20 @@
     studioTransposeUp.disabled = semitones >= 6;
     if (!detectedKey) {
       studioKeyBadge.textContent = 'ไม่ทราบคีย์';
+      studioKeyBadge.title = '';
       return;
     }
-    if (semitones === 0 || !globalThis.KaraokeKeyDetector) {
+    const det = globalThis.KaraokeKeyDetector;
+    const tuneNote = Math.abs(detectedKey.tuningCents || 0) >= 10
+      ? ` · จูน ${detectedKey.tuningCents > 0 ? '+' : ''}${detectedKey.tuningCents}¢`
+      : '';
+    const relNote = detectedKey.relativeLabel ? ` · คีย์คู่ขนาน ${detectedKey.relativeLabel}` : '';
+    studioKeyBadge.title = `ความมั่นใจ ${detectedKey.confidence || 0}%${relNote}${tuneNote}`;
+
+    if (semitones === 0 || !det) {
       studioKeyBadge.textContent = detectedKey.label;
     } else {
-      const shifted = globalThis.KaraokeKeyDetector.transposeKey(detectedKey.tonic, detectedKey.mode, semitones);
+      const shifted = det.transposeKey(detectedKey.tonic, detectedKey.mode, semitones);
       studioKeyBadge.textContent = `${detectedKey.label} → ${shifted.label}`;
     }
   }
@@ -460,9 +468,27 @@
     offsetSec = 0;
     semitones = 0;
     pitchNode?.port.postMessage({ type: 'transpose', semitones: 0 });
-    detectedKey = (rawLeft && globalThis.KaraokeKeyDetector)
-      ? globalThis.KaraokeKeyDetector.detectFromBuffer(rawLeft, rawRight, result.sampleRate || 44100)
-      : null;
+    detectedKey = null;
+    if (globalThis.KaraokeKeyDetector) {
+      const sr = result.sampleRate || 44100;
+      const byId = Object.fromEntries(result.stems.map((s) => [s.id, s]));
+      if (result.mode === 'six' && byId.bass && byId.other && byId.guitar && byId.piano) {
+        // Pure drum-free & vocal-free harmonic mix + clean bass stem for maximum accuracy!
+        const n = result.length;
+        const hL = new Float32Array(n);
+        const hR = new Float32Array(n);
+        for (let i = 0; i < n; i++) {
+          hL[i] = byId.bass.left[i] + byId.other.left[i] + byId.guitar.left[i] + byId.piano.left[i];
+          hR[i] = byId.bass.right[i] + byId.other.right[i] + byId.guitar.right[i] + byId.piano.right[i];
+        }
+        detectedKey = globalThis.KaraokeKeyDetector.detectFromBuffer(hL, hR, sr, byId.bass.left, byId.bass.right);
+      } else if (byId.instrumental) {
+        // Vocal-free instrumental for HD mode
+        detectedKey = globalThis.KaraokeKeyDetector.detectFromBuffer(byId.instrumental.left, byId.instrumental.right, sr);
+      } else if (rawLeft) {
+        detectedKey = globalThis.KaraokeKeyDetector.detectFromBuffer(rawLeft, rawRight, sr);
+      }
+    }
     separated = {
       ...result,
       filename,

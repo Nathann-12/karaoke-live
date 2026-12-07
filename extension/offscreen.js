@@ -383,17 +383,97 @@ async function start(streamId, tabId, syncVideo, requestedMode, inlineVideo, eng
     };
     current.pushSyncLatency = pushSyncLatency;
 
+    const harmonicScratch = new Float32Array(2 * 512);
+    const alignedDryScratch = new Float32Array(2 * 512);
+    const getAlignedDry = (startFrame) => {
+      if (current.mode !== "standard") {
+        const dry = current.pendingDry.get(startFrame);
+        if (dry) current.pendingDry.delete(startFrame);
+        return dry;
+      }
+      // Fast mode emits startFrame = frame - 640 (shifted by 128 samples across two 512-sample dry packets)
+      const prevDry = current.pendingDry.get(startFrame - 384);
+      const curDry = current.pendingDry.get(startFrame + 128);
+      if (prevDry) current.pendingDry.delete(startFrame - 384);
+      if (!prevDry || !curDry) return null;
+      // Assemble exact [prevDry(384..511), curDry(0..383)] for L and R
+      alignedDryScratch.set(prevDry.subarray(384, 512), 0);
+      alignedDryScratch.set(curDry.subarray(0, 384), 128);
+      alignedDryScratch.set(prevDry.subarray(512 + 384, 1024), 512);
+      alignedDryScratch.set(curDry.subarray(512, 512 + 384), 512 + 128);
+      return alignedDryScratch;
+    };
+
+    const feedCleanKeyAudio = (stems, dry) => {
+      if (!current.keyDetector || current.cacheActive) return;
+      const stride = 2 * 512;
+      if (current.mode === "six" && stems.length >= 6 * stride) {
+        // Pure harmony = bass(1) + other(3) + guitar(4) + piano(5); zero drums(0), zero vocals(2)!
+        const bass = stems.subarray(stride, 2 * stride);
+        const other = stems.subarray(3 * stride, 4 * stride);
+        const guitar = stems.subarray(4 * stride, 5 * stride);
+        const piano = stems.subarray(5 * stride, 6 * stride);
+        for (let i = 0; i < stride; i++) {
+          harmonicScratch[i] = bass[i] + other[i] + guitar[i] + piano[i];
+        }
+        if (!current.keyStemActive) {
+          current.keyStemActive = true;
+          if (!current.keyDetector.getKey()) current.keyDetector.reset();
+        }
+        current.keyDetector.pushStereoPlanar(harmonicScratch, 512, bass);
+        return;
+      }
+      if (current.mode === "standard" && stems.length >= 4 * stride) {
+        const bass = stems.subarray(stride, 2 * stride);
+        const vocals = stems.subarray(2 * stride, 3 * stride);
+        const other = stems.subarray(3 * stride, 4 * stride);
+        // Check if 4-stem mask=7 populated bass/other (drum-free & vocal-free!)
+        let hasBassOrOther = false;
+        for (let i = 0; i < stride; i += 16) {
+          if (Math.abs(bass[i]) > 1e-6 || Math.abs(other[i]) > 1e-6) { hasBassOrOther = true; break; }
+        }
+        if (hasBassOrOther) {
+          for (let i = 0; i < stride; i++) harmonicScratch[i] = bass[i] + other[i];
+          if (!current.keyStemActive) {
+            current.keyStemActive = true;
+            if (!current.keyDetector.getKey()) current.keyDetector.reset();
+          }
+          current.keyDetector.pushStereoPlanar(harmonicScratch, 512, bass);
+          return;
+        }
+        if (dry) {
+          // Karaoke mask=4: subtract sample-aligned vocals from dry -> vocal-free instrumental!
+          for (let i = 0; i < stride; i++) harmonicScratch[i] = dry[i] - vocals[i];
+          if (!current.keyStemActive) {
+            current.keyStemActive = true;
+            if (!current.keyDetector.getKey()) current.keyDetector.reset();
+          }
+          current.keyDetector.pushStereoPlanar(harmonicScratch, 512);
+        }
+        return;
+      }
+      if (current.mode === "hd" && stems.length >= 4 * stride && dry) {
+        // HD mode: subtract vocals(2) from dry -> clean vocal-free instrumental!
+        const vocals = stems.subarray(2 * stride, 3 * stride);
+        for (let i = 0; i < stride; i++) harmonicScratch[i] = dry[i] - vocals[i];
+        if (!current.keyStemActive) {
+          current.keyStemActive = true;
+          if (!current.keyDetector.getKey()) current.keyDetector.reset();
+        }
+        current.keyDetector.pushStereoPlanar(harmonicScratch, 512);
+      }
+    };
+
     const deliverStemPacket = (buf) => {
       if (session !== current || !(buf instanceof ArrayBuffer) || buf.byteLength === 0) return;
-      if (current.timelineCache && current.frameAnchor && !current.cacheActive) {
-        const startFrame = new DataView(buf).getInt32(0, true);
-        const dry = current.pendingDry.get(startFrame);
-        if (dry) {
-          current.pendingDry.delete(startFrame);
-          const mediaSample = current.frameAnchor.mediaSample + (startFrame - current.frameAnchor.frame);
-          const slot = Math.round(mediaSample / 512);
-          current.timelineCache.record(current.frameAnchor.videoId, slot, dry, new Float32Array(buf, 4));
-        }
+      const startFrame = new DataView(buf).getInt32(0, true);
+      const stems = new Float32Array(buf, 4);
+      const dry = getAlignedDry(startFrame);
+      feedCleanKeyAudio(stems, dry);
+      if (current.timelineCache && current.frameAnchor && !current.cacheActive && dry) {
+        const mediaSample = current.frameAnchor.mediaSample + (startFrame - current.frameAnchor.frame);
+        const slot = Math.round(mediaSample / 512);
+        current.timelineCache.record(current.frameAnchor.videoId, slot, dry, stems);
       }
       node.port.postMessage(buf, [buf]);
     };
@@ -431,10 +511,10 @@ async function start(streamId, tabId, syncVideo, requestedMode, inlineVideo, eng
       if (data instanceof ArrayBuffer) {
         const frame = new DataView(data).getInt32(0, true);
         current.lastSentFrame = frame;
-        if (current.keyDetector && !current.cacheActive) {
+        if (current.keyDetector && !current.cacheActive && !current.keyStemActive) {
           current.keyDetector.pushStereoPlanar(new Float32Array(data, 8), 512);
         }
-        if (current.timelineCache && !current.cacheActive) {
+        if ((current.timelineCache || current.keyDetector) && !current.cacheActive) {
           current.pendingDry.set(frame, new Float32Array(data, 8).slice());
           if (current.pendingDry.size > 1600) {
             const oldest = current.pendingDry.keys().next().value;
@@ -553,7 +633,13 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         session.cacheActive = false;
         session.frameAnchor = null;
         session.pendingDry?.clear();
-        session.keyDetector?.reset();
+        // Keep song-level key evidence when seeking inside the same YouTube video; only clear FFT ring buffer!
+        // (Switching to a different videoId resets keyDetector cleanly in media-clock.)
+        if (session.lastVideoId && message.seeking) {
+          session.keyDetector?.clearRing();
+        } else {
+          session.keyDetector?.reset();
+        }
         session.pitchNode?.port.postMessage({ type: "reset" });
       }
       session.node?.port.postMessage({ type: "transport", action: message.action, seeking: !!message.seeking });

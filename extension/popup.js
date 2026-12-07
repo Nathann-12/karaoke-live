@@ -38,15 +38,30 @@ function renderKeyAndTranspose() {
 
   if (!detectedKey) {
     keyBadge.textContent = "กำลังหาคีย์…";
+    keyBadge.title = "รอช่วงดนตรีประมาณ 3–4 วินาทีเพื่อวิเคราะห์คีย์";
     keyBadge.classList.add("is-waiting");
     return;
   }
   keyBadge.classList.remove("is-waiting");
-  if (semitones === 0 || !globalThis.KaraokeKeyDetector) {
-    keyBadge.textContent = detectedKey.label;
+  const det = globalThis.KaraokeKeyDetector;
+  const tuneNote = Math.abs(detectedKey.tuningCents || 0) >= 10
+    ? ` · จูน ${detectedKey.tuningCents > 0 ? "+" : ""}${detectedKey.tuningCents}¢`
+    : "";
+  const relNote = detectedKey.relativeLabel ? ` · คีย์คู่ขนาน ${detectedKey.relativeLabel}` : "";
+  keyBadge.title = `ความมั่นใจ ${detectedKey.confidence || 0}%${relNote}${tuneNote}`;
+
+  if (semitones === 0 || !det) {
+    keyBadge.textContent = detectedKey.relativeTie && detectedKey.relativeLabel
+      ? `${detectedKey.label} / ${detectedKey.relativeLabel}`
+      : detectedKey.label;
   } else {
-    const shifted = globalThis.KaraokeKeyDetector.transposeKey(detectedKey.tonic, detectedKey.mode, semitones);
-    keyBadge.textContent = `${detectedKey.label} → ${shifted.label}`;
+    const shifted = det.transposeKey(detectedKey.tonic, detectedKey.mode, semitones);
+    if (detectedKey.relativeTie && detectedKey.relativeLabel) {
+      const shiftedRel = det.relativeKeyOf(shifted.tonic, shifted.mode);
+      keyBadge.textContent = `${shifted.label} / ${shiftedRel.label}`;
+    } else {
+      keyBadge.textContent = `${detectedKey.label} → ${shifted.label}`;
+    }
   }
 }
 
