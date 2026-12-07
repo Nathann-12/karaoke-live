@@ -2,7 +2,7 @@
 (() => {
   if (globalThis.__karaokeInlineSync) return;
 
-  const STORAGE_KEY = 'karaoke_inline_sync_offset_ms_v1';
+  const STORAGE_KEY = 'karaoke_inline_sync_offset_ms_v2';
   // Net capture-to-display offset: tabCapture (~45ms) minus canvas DWM scanout (~35ms) ≈ +10ms (puts eyes/ears in ITU 0..+45ms sweet spot).
   const DEFAULT_CAPTURE_LATENCY_MS = 10;
   const PRESENT_LEAD_MS = 16;
@@ -21,9 +21,13 @@
     return Math.max(min, Math.min(max, value));
   }
 
-  function loadSavedOffset() {
+  function offsetKey(mode) {
+    return STORAGE_KEY + (mode === 'six' ? ':six' : ':hd');
+  }
+
+  function loadSavedOffset(mode) {
     try {
-      const raw = globalThis.localStorage?.getItem(STORAGE_KEY);
+      const raw = globalThis.localStorage?.getItem(offsetKey(mode));
       if (raw == null) return 0;
       const n = Number(raw);
       return Number.isFinite(n) ? clamp(Math.round(n / STEP_MS) * STEP_MS, OFFSET_MIN_MS, OFFSET_MAX_MS) : 0;
@@ -32,14 +36,20 @@
     }
   }
 
-  function saveOffset(ms) {
+  function saveOffset(mode, ms) {
     try {
-      globalThis.localStorage?.setItem(STORAGE_KEY, String(Math.round(ms)));
+      globalThis.localStorage?.setItem(offsetKey(mode), String(Math.round(ms)));
     } catch {}
   }
 
   function computeEffectiveDelay(baseDelayMs, audioLatencyMs, captureLatencyMs, userOffsetMs) {
     return Math.max(200, Math.round(baseDelayMs + (audioLatencyMs || 0) + (captureLatencyMs || 0) + (userOffsetMs || 0)));
+  }
+
+  function slewAudioLatency(appliedMs, targetMs, elapsedMs) {
+    // Keep frame selection moving forwards while correcting the audio delay.
+    const step = clamp(elapsedMs, 0, 250) * 0.12;
+    return appliedMs + clamp(targetMs - appliedMs, -step, step);
   }
 
   function findKeyframeIndex(queue, targetTsMs) {
@@ -120,6 +130,7 @@
         target: 'audio',
         type: 'cache-sync',
         mediaTimeSec: video.currentTime,
+        measuredAtMs: performance.timeOrigin + performance.now(),
       })?.catch(() => {});
     } catch {}
   }
@@ -412,6 +423,7 @@
     let lastCaptureMs = -1e9;
     let busy = false;
     let closed = false;
+    let generation = 0;
 
     return {
       mode: 'bitmap',
@@ -421,20 +433,22 @@
         if (closed || busy || !video.videoWidth || tsMs - lastCaptureMs < 64) return;
         busy = true;
         lastCaptureMs = tsMs;
+        const capturedGeneration = generation;
         createImageBitmap(video, { resizeWidth: width, resizeHeight: height, resizeQuality: 'low' })
           .then((bitmap) => {
-            if (closed) { bitmap.close(); return; }
+            if (closed || capturedGeneration !== generation) { bitmap.close(); return; }
             queue.push({ tsMs, bitmap, words });
             const maxItems = Math.ceil((current.effectiveDelay() + 2000) / 60);
             while (queue.length > maxItems) queue.shift().bitmap.close();
           })
           .catch((err) => {
-            if (!closed) current.onEngineError('Bitmap capture error: ' + err.message);
+            if (!closed && capturedGeneration === generation) current.onEngineError('Bitmap capture error: ' + err.message);
           })
           .finally(() => { busy = false; });
       },
       requestKeyFrame() {},
       reset() {
+        generation++;
         while (queue.length) queue.shift().bitmap.close();
         lastCaptureMs = -1e9;
       },
@@ -471,17 +485,16 @@
   }
 
   function start(delay, options = {}) {
-    stop();
     const player = document.querySelector('#movie_player');
     const video = player?.querySelector('video');
-    const container = player?.querySelector('.html5-video-container');
-    if (!player || !video || !container) throw new Error('ไม่พบตัวเล่นวิดีโอ YouTube');
+    if (!player || !video) throw new Error('ไม่พบตัวเล่นวิดีโอ YouTube');
+    stop(false);
 
     const style = document.createElement('style');
     style.textContent = `
       .karaoke-inline-active .ytp-caption-window-container { visibility:hidden !important; }
       .karaoke-inline-active.karaoke-cache-native .ytp-caption-window-container { visibility:visible !important; }
-      .karaoke-inline-layer { position:absolute; inset:0; z-index:5; pointer-events:none; background:#000; }
+      .karaoke-inline-layer { position:absolute; inset:0; z-index:49; pointer-events:none; background:#000; }
       .karaoke-inline-layer.karaoke-cache-hit { background:transparent; }
       .karaoke-inline-layer.karaoke-cache-hit canvas,
       .karaoke-inline-layer.karaoke-cache-hit .karaoke-inline-caption,
@@ -494,18 +507,27 @@
       .karaoke-inline-wait { position:absolute; inset:0; display:grid; place-items:center; color:white;
         font:600 16px/1.5 "Leelawadee UI",Tahoma,Arial,sans-serif; background:rgba(0,0,0,.65); text-align:center; padding:16px; }
       .karaoke-inline-controls { position:absolute; top:12px; right:12px; pointer-events:auto; display:flex;
-        gap:5px; align-items:center; background:rgba(29,25,27,.86); backdrop-filter:blur(8px); color:#f9f5ed;
-        border:1px solid rgba(255,169,119,.35); border-radius:999px; padding:4px 7px;
-        box-shadow:0 6px 18px rgba(0,0,0,.38); font:12px/1.2 "Leelawadee UI","Segoe UI",Tahoma,Arial,sans-serif;
-        opacity:.82; transition:opacity .15s, border-color .15s; }
-      .karaoke-inline-controls:hover { opacity:1; border-color:rgba(255,169,119,.6); }
-      .karaoke-inline-controls button { background:#35292d; color:#f9f5ed; border:0; border-radius:999px;
-        padding:4px 9px; cursor:pointer; font:inherit; font-weight:600; transition:background .14s, color .14s; }
+        gap:3px; align-items:center; background:#241c20; color:#fff5ee; border-radius:12px; padding:4px;
+        box-shadow:0 5px 16px rgba(0,0,0,.46); font:12px/1.25 "Leelawadee UI","Segoe UI",Tahoma,Arial,sans-serif; }
+      .karaoke-sync-status { display:inline-flex; align-items:center; gap:6px; margin:0 5px; white-space:nowrap; font-weight:650; }
+      .karaoke-sync-status::before { content:""; flex:none; width:6px; height:6px; border-radius:50%; background:#b4e6af; }
+      .karaoke-inline-controls[data-sync-state="waiting"] .karaoke-sync-status::before,
+      .karaoke-inline-controls[data-sync-state="adjusting"] .karaoke-sync-status::before,
+      .karaoke-inline-controls[data-sync-state="manual"] .karaoke-sync-status::before { background:#ffbe95; }
+      .karaoke-inline-controls[data-sync-state="paused"] .karaoke-sync-status::before { background:#c6aeb8; }
+      .karaoke-sync-adjust { display:flex; align-items:center; gap:2px; background:#33272d; border-radius:8px; }
+      .karaoke-inline-controls button { background:transparent; color:#fff5ee; border:0; border-radius:7px;
+        min-inline-size:30px; min-block-size:30px; padding:3px 5px; cursor:pointer; font:inherit; font-weight:650; }
       .karaoke-inline-controls button:hover { background:#4b383e; color:#ffbe95; }
-      .karaoke-inline-controls .karaoke-offset-btn { background:transparent; color:#ffbe95; font-variant-numeric:tabular-nums; padding:4px 7px; }
-      .karaoke-inline-controls .karaoke-offset-btn:hover { background:rgba(255,169,119,.12); }
-      .karaoke-cache-badge { background:rgba(180,230,175,.16); color:#b4e6af; border:1px solid rgba(180,230,175,.35);
-        border-radius:999px; padding:3px 8px; font-weight:600; }
+      .karaoke-inline-controls button:focus-visible { outline:2px solid #ffbe95; outline-offset:1px; }
+      .karaoke-inline-controls .karaoke-offset-btn { color:#ffbe95; font-variant-numeric:tabular-nums; white-space:nowrap; }
+      @media (pointer:coarse) {
+        .karaoke-inline-controls button { min-inline-size:40px; min-block-size:40px; }
+      }
+      @media (max-width:420px) {
+        .karaoke-inline-controls { top:6px; right:6px; gap:2px; }
+        .karaoke-sync-status { margin:0 3px; }
+      }
     `;
     document.head.append(style);
 
@@ -526,10 +548,14 @@
 
     const controls = document.createElement('div');
     controls.className = 'karaoke-inline-controls';
-    const cacheBadge = document.createElement('span');
-    cacheBadge.className = 'karaoke-cache-badge';
-    cacheBadge.textContent = '⚡ แคช 0 ms';
-    cacheBadge.hidden = true;
+    controls.setAttribute('role', 'group');
+    controls.setAttribute('aria-label', 'ซิงก์ภาพ');
+    const syncStatus = document.createElement('span');
+    syncStatus.className = 'karaoke-sync-status';
+    syncStatus.setAttribute('role', 'status');
+    syncStatus.setAttribute('aria-atomic', 'true');
+    const adjust = document.createElement('div');
+    adjust.className = 'karaoke-sync-adjust';
     const earlier = document.createElement('button');
     earlier.textContent = '−';
     earlier.title = 'ให้ภาพเร็วขึ้น 50 ms (กด Shift ค้าง = 200 ms)';
@@ -542,14 +568,22 @@
     const close = document.createElement('button');
     close.textContent = '×';
     close.title = 'ปิดภาพซิงก์';
-    controls.append(cacheBadge, earlier, label, later, close);
+    for (const button of [earlier, label, later, close]) {
+      button.type = 'button';
+      button.setAttribute('aria-label', button.title);
+    }
+    adjust.append(earlier, label, later);
+    controls.append(syncStatus, adjust, close);
     layer.append(canvas, caption, waiting, controls);
-    container.append(layer);
+    // YouTube's video container can collapse or form its own stacking context.
+    // Use the visible player as the containing block, below its native controls.
+    player.append(layer);
     player.classList.add('karaoke-inline-active');
 
     const audioLatencyMs = Number.isFinite(options.audioLatencyMs) ? Math.max(0, Math.round(options.audioLatencyMs)) : 0;
     const captureLatencyMs = Number.isFinite(options.captureLatencyMs) ? Math.round(options.captureLatencyMs) : DEFAULT_CAPTURE_LATENCY_MS;
-    const userOffsetMs = loadSavedOffset();
+    const mode = options.mode === 'six' ? 'six' : 'hd';
+    const userOffsetMs = loadSavedOffset(mode);
 
     const current = {
       player,
@@ -558,6 +592,8 @@
       style,
       baseDelay: delay,
       audioLatencyMs,
+      targetAudioLatencyMs: audioLatencyMs,
+      latencyUpdatedAt: performance.now(),
       captureLatencyMs,
       userOffsetMs,
       engine: null,
@@ -607,7 +643,7 @@
           return;
         }
         metrics('video_error');
-        stop();
+        startTransportOnly();
         const notice = document.createElement('div');
         notice.textContent = 'ซิงก์ภาพไม่ได้กับวิดีโอนี้ เสียงยังทำงานอยู่';
         Object.assign(notice.style, {
@@ -620,17 +656,31 @@
     };
     state = current;
 
+    const statusLabels = { waiting: 'รอซิงก์', paused: 'พักอยู่', adjusting: 'กำลังปรับ', manual: 'ชดเชยเอง', auto: 'ซิงก์อัตโนมัติ', cache: 'ภาพสดจากแคช' };
+    const updateStatus = () => {
+      const next = video.paused ? 'paused' : current.cacheMode ? 'cache' : !waiting.hidden ? 'waiting'
+        : Math.abs(current.audioLatencyMs - current.targetAudioLatencyMs) >= 5 ? 'adjusting'
+          : current.userOffsetMs ? 'manual' : 'auto';
+      if (controls.dataset.syncState !== next) {
+        controls.dataset.syncState = next;
+        syncStatus.textContent = statusLabels[next];
+      }
+    };
     const updateLabel = () => {
+      if (current.cacheMode) return;
       const totalSec = (current.effectiveDelay() / 1000).toFixed(2);
       const offSign = current.userOffsetMs > 0 ? '+' : '';
       const offText = current.userOffsetMs === 0 ? '' : ` (${offSign}${current.userOffsetMs}ms)`;
-      label.textContent = `ภาพ ${totalSec} วิ${offText}`;
+      const text = `ภาพ ${totalSec} วิ${offText}`;
+      if (label.textContent !== text) label.textContent = text;
     };
+    current.updateLabel = updateLabel;
 
     const adjustOffset = (delta) => {
       current.userOffsetMs = clamp(current.userOffsetMs + delta, OFFSET_MIN_MS, OFFSET_MAX_MS);
-      saveOffset(current.userOffsetMs);
+      saveOffset(mode, current.userOffsetMs);
       updateLabel();
+      updateStatus();
       current.engine?.onDelayChanged(current.syncNow(), current.effectiveDelay());
     };
 
@@ -642,6 +692,7 @@
       startTransportOnly();
     };
     updateLabel();
+    updateStatus();
 
     const addListener = (target, ev, fn) => {
       target.addEventListener(ev, fn);
@@ -653,8 +704,9 @@
       current.cacheEndSec = endSec || 0;
       layer.classList.add('karaoke-cache-hit');
       player.classList.add('karaoke-cache-native');
-      cacheBadge.hidden = false;
+      adjust.hidden = true;
       waiting.hidden = true;
+      updateStatus();
       current.freezeClock();
       current.engine?.reset();
     };
@@ -664,7 +716,8 @@
       current.cacheEndSec = 0;
       layer.classList.remove('karaoke-cache-hit');
       player.classList.remove('karaoke-cache-native');
-      cacheBadge.hidden = true;
+      adjust.hidden = false;
+      updateLabel();
       current.engine?.reset();
       if (showWaitText) {
         waiting.textContent = showWaitText;
@@ -726,7 +779,10 @@
           current.seeking = false;
           current.playingSeenDuringSeek = false;
           enterCacheVisual(res.cachedEndSec);
-          if (!video.paused) sendTransport('resume');
+          if (!video.paused) {
+            sendCacheSync(video);
+            sendTransport('resume');
+          }
           return;
         }
         // Cache miss: wait briefly (~100ms) for tabCapture's pre-seek audio tail to drain before live capture resumes.
@@ -792,30 +848,31 @@
     addListener(window, 'pagehide', () => {
       sendTransport('flush', true);
     });
-    addListener(window, 'yt-navigate-finish', () => {
+    function rebindPlayer() {
       if (current.stopped || state !== current) return;
       const nextPlayer = document.querySelector('#movie_player');
       const nextVideo = nextPlayer?.querySelector('video');
-      const nextContainer = nextPlayer?.querySelector('.html5-video-container');
-      if (nextPlayer && nextVideo && nextContainer) {
-        if (nextVideo !== video || !layer.isConnected) {
-          const base = current.baseDelay;
-          const lat = current.audioLatencyMs;
-          start(base, { audioLatencyMs: lat });
-        }
+      if (!nextVideo) return;
+      if (nextPlayer !== player || nextVideo !== video) {
+        sendTransport('flush', true);
+        start(current.baseDelay, { mode, audioLatencyMs: current.targetAudioLatencyMs, captureLatencyMs: current.captureLatencyMs });
+      } else if (layer.parentElement !== nextPlayer) {
+        nextPlayer.append(layer);
       }
-    });
-    if (video.paused) {
+    }
+    addListener(window, 'yt-navigate-finish', rebindPlayer);
+    if (video.paused || video.seeking || video.readyState < 3) {
       current.freezeClock();
       sendTransport('pause');
     } else {
+      sendTransport('resume');
       sendMediaClock(video);
     }
 
     async function ensureEngine() {
-      if (current.stopped || state !== current || current.initializing || !video.videoWidth || !video.videoHeight) return;
+      if (current.stopped || state !== current || current.initializing || current.engine ||
+          !video.videoWidth || !video.videoHeight) return;
       const [w, h] = fitEvenDimensions(video.videoWidth, video.videoHeight, 854, 480);
-      if (current.engine && current.engine.width === w && current.engine.height === h) return;
       current.initializing = true;
       try {
         const codecCfg = await probeWebCodecsConfig(w, h);
@@ -837,15 +894,21 @@
 
     function captureStep(now, metadata) {
       if (current.stopped || state !== current) return;
-      if (!current.engine || (video.videoWidth && video.videoHeight &&
-          (fitEvenDimensions(video.videoWidth, video.videoHeight, 854, 480)[0] !== current.engine.width ||
-           fitEvenDimensions(video.videoWidth, video.videoHeight, 854, 480)[1] !== current.engine.height))) {
+      // The capture engines scale into fixed output dimensions. Reopening the
+      // encoder on adaptive quality changes would discard the buffered pictures.
+      if (!current.engine) {
         ensureEngine();
       } else if (!current.seeking && !current.cacheMode && current.pausedAt === null) {
-        const tsMs = current.syncNow(now);
-        current.engine.capture(video, tsMs, readYouTubeCaption(player));
+        const expected = metadata?.expectedDisplayTime;
+        const displayTime = Number.isFinite(expected) && Math.abs(expected - now) <= 50 ? expected : now;
+        const tsMs = current.syncNow(displayTime);
+        try {
+          current.engine.capture(video, tsMs, readYouTubeCaption(player));
+        } catch (error) {
+          current.onEngineError('Frame capture error: ' + error.message);
+        }
       }
-      if (typeof video.requestVideoFrameCallback === 'function') {
+      if (!current.stopped && state === current && typeof video.requestVideoFrameCallback === 'function') {
         current.rvfcId = video.requestVideoFrameCallback(captureStep);
       }
     }
@@ -862,9 +925,15 @@
     function presentLoop(now) {
       if (current.stopped || state !== current) return;
       try {
-        if (!layer.isConnected) {
-          const c = document.querySelector('#movie_player .html5-video-container');
-          if (c) c.append(layer);
+        if (!layer.isConnected || !video.isConnected) {
+          rebindPlayer();
+          if (state !== current) return;
+        }
+        const appliedLatency = slewAudioLatency(current.audioLatencyMs, current.targetAudioLatencyMs, now - current.latencyUpdatedAt);
+        current.latencyUpdatedAt = now;
+        if (appliedLatency !== current.audioLatencyMs) {
+          current.audioLatencyMs = appliedLatency;
+          updateLabel();
         }
         const effDelay = current.effectiveDelay();
         if (current.engine && !current.seeking && !current.cacheMode && current.pausedAt === null) {
@@ -879,6 +948,7 @@
             current.rendered++;
           }
         }
+        updateStatus();
         const elapsed = now - current.metricsAt;
         if (elapsed >= 3000) {
           metrics('video', {
@@ -1023,24 +1093,13 @@
 
   function updateDelay(delayMs, audioLatencyMs) {
     if (!state || state.transportOnly) return;
-    let changed = false;
     if (Number.isFinite(delayMs) && delayMs >= 200 && Math.abs(delayMs - state.baseDelay) >= 1) {
       state.baseDelay = Math.round(delayMs);
-      changed = true;
-    }
-    if (Number.isFinite(audioLatencyMs) && audioLatencyMs >= 0 && Math.abs(audioLatencyMs - state.audioLatencyMs) >= 15) {
-      state.audioLatencyMs = Math.round(audioLatencyMs);
-      changed = true;
-    }
-    if (changed) {
-      const btn = state.layer?.querySelector('.karaoke-offset-btn');
-      if (btn) {
-        const totalSec = (state.effectiveDelay() / 1000).toFixed(2);
-        const offSign = state.userOffsetMs > 0 ? '+' : '';
-        const offText = state.userOffsetMs === 0 ? '' : ` (${offSign}${state.userOffsetMs}ms)`;
-        btn.textContent = `ภาพ ${totalSec} วิ${offText}`;
-      }
+      state.updateLabel();
       state.engine?.onDelayChanged(state.syncNow(), state.effectiveDelay());
+    }
+    if (Number.isFinite(audioLatencyMs) && audioLatencyMs >= 0 && audioLatencyMs <= 2100) {
+      state.targetAudioLatencyMs = Math.round(audioLatencyMs);
     }
   }
 
@@ -1049,14 +1108,14 @@
     startTransportOnly,
     stop,
     updateDelay,
-    _math: { computeEffectiveDelay, findKeyframeIndex, lookupCaption, pruneEncodedQueue, fitEvenDimensions },
+    _math: { computeEffectiveDelay, slewAudioLatency, findKeyframeIndex, lookupCaption, pruneEncodedQueue, fitEvenDimensions },
   };
 
   chrome.runtime.onMessage.addListener((message, sender, respond) => {
     if (sender.id !== chrome.runtime.id || message.target !== 'inline-sync') return;
     try {
       if (message.type === 'start') {
-        start(message.delay, { audioLatencyMs: message.audioLatencyMs });
+        start(message.delay, { mode: message.mode, audioLatencyMs: message.audioLatencyMs });
       } else if (message.type === 'start-transport') {
         startTransportOnly();
       } else if (message.type === 'update-delay') {

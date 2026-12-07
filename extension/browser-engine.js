@@ -527,9 +527,284 @@
     };
   }
 
+  // Spectral vocal cleanup matching engine.py's KaraokeCleanup (1024-pt periodic sqrt-Hann).
+  class FastKaraokeCleanup {
+    constructor(dsp) {
+      const N = 2 * PACKET_FRAMES; // 1024
+      this.fft = new dsp.RealFFT(N);
+      this.win = new Float32Array(N);
+      for (let i = 0; i < N; i++) {
+        this.win[i] = Math.sqrt(0.5 - 0.5 * Math.cos((2 * Math.PI * i) / N));
+      }
+      this.tmp = new Float32Array(N);
+      this.vRe = [new Float32Array(PACKET_FRAMES + 1), new Float32Array(PACKET_FRAMES + 1)];
+      this.vIm = [new Float32Array(PACKET_FRAMES + 1), new Float32Array(PACKET_FRAMES + 1)];
+      this.rRe = [new Float32Array(PACKET_FRAMES + 1), new Float32Array(PACKET_FRAMES + 1)];
+      this.rIm = [new Float32Array(PACKET_FRAMES + 1), new Float32Array(PACKET_FRAMES + 1)];
+      this.cleaned = [new Float32Array(N), new Float32Array(N)];
+      this.reset();
+    }
+
+    reset() {
+      this.original = new Float32Array(2 * PACKET_FRAMES);
+      this.stems = new Float32Array(4 * 2 * PACKET_FRAMES);
+      this.tail = new Float32Array(2 * PACKET_FRAMES);
+      this.vocalsOnly = false;
+    }
+
+    push(original, stems, vocalsOnly) {
+      const delayed = this.stems;
+      if (this.vocalsOnly || vocalsOnly) {
+        const N = 2 * PACKET_FRAMES;
+        const bins = PACKET_FRAMES + 1;
+        const win = this.win;
+        const tmp = this.tmp;
+        const vocOff = 2 * 2 * PACKET_FRAMES;
+        for (let c = 0; c < 2; c++) {
+          const chOff = c * PACKET_FRAMES;
+          // Windowed voice [previous_voice, next_voice]
+          for (let i = 0; i < PACKET_FRAMES; i++) {
+            const pv = this.vocalsOnly ? delayed[vocOff + chOff + i] : 0;
+            const nv = vocalsOnly ? stems[vocOff + chOff + i] : 0;
+            tmp[i] = pv * win[i];
+            tmp[PACKET_FRAMES + i] = nv * win[PACKET_FRAMES + i];
+          }
+          this.fft.forward(tmp, this.vRe[c], this.vIm[c]);
+          // Windowed residual [this.original - prev_voice, original - next_voice]
+          for (let i = 0; i < PACKET_FRAMES; i++) {
+            const pv = this.vocalsOnly ? delayed[vocOff + chOff + i] : 0;
+            const nv = vocalsOnly ? stems[vocOff + chOff + i] : 0;
+            tmp[i] = (this.original[chOff + i] - pv) * win[i];
+            tmp[PACKET_FRAMES + i] = (original[chOff + i] - nv) * win[PACKET_FRAMES + i];
+          }
+          this.fft.forward(tmp, this.rRe[c], this.rIm[c]);
+        }
+        for (let k = 0; k < bins; k++) {
+          const vp = this.vRe[0][k] ** 2 + this.vIm[0][k] ** 2 + this.vRe[1][k] ** 2 + this.vIm[1][k] ** 2;
+          const rp = this.rRe[0][k] ** 2 + this.rIm[0][k] ** 2 + this.rRe[1][k] ** 2 + this.rIm[1][k] ** 2;
+          const gain = 1 - (0.8 * vp) / (vp + rp + 1e-12);
+          this.rRe[0][k] *= gain;
+          this.rIm[0][k] *= gain;
+          this.rRe[1][k] *= gain;
+          this.rIm[1][k] *= gain;
+        }
+        for (let c = 0; c < 2; c++) {
+          const chOff = c * PACKET_FRAMES;
+          this.fft.inverse(this.rRe[c], this.rIm[c], this.cleaned[c]);
+          for (let i = 0; i < N; i++) this.cleaned[c][i] *= win[i];
+          if (this.vocalsOnly) {
+            for (let i = 0; i < PACKET_FRAMES; i++) {
+              delayed[vocOff + chOff + i] = this.original[chOff + i] - (this.tail[chOff + i] + this.cleaned[c][i]);
+            }
+          }
+          for (let i = 0; i < PACKET_FRAMES; i++) {
+            this.tail[chOff + i] = this.cleaned[c][PACKET_FRAMES + i];
+          }
+        }
+      } else {
+        this.tail.fill(0);
+      }
+      this.original = original;
+      this.stems = stems;
+      this.vocalsOnly = vocalsOnly;
+      return delayed;
+    }
+  }
+
+  // Ultra-low-latency (~116 ms) 4-stem in-browser separator powered by 3 parallel pure-WASM Web Workers.
+  async function createFastBrowserAdapter(callbacks = {}) {
+    const dsp = root.KaraokeDSP;
+    if (!dsp) throw new Error('KaraokeDSP not loaded');
+    const getUrl = (p) => (typeof chrome !== 'undefined' && chrome.runtime?.getURL) ? chrome.runtime.getURL(p) : './' + p;
+    const ortBase = getUrl('vendor/ort/');
+    const workerUrl = getUrl('fast-worker.js');
+    const branchFiles = ['drums', 'bass', 'vocals'];
+
+    let cb = { ...callbacks };
+    const branches = [];
+
+    function spawnBranch(name) {
+      return new Promise((resolve, reject) => {
+        const w = new Worker(workerUrl, { type: 'module' });
+        let nextId = 1;
+        let initTimer;
+        const pending = new Map();
+        const api = {
+          name,
+          worker: w,
+          run(audioCopy, reset) {
+            return new Promise((res, rej) => {
+              const id = nextId++;
+              pending.set(id, { res, rej });
+              w.postMessage({ type: 'run', id, reset: !!reset, audio: audioCopy.buffer }, [audioCopy.buffer]);
+            });
+          },
+          close() {
+            clearTimeout(initTimer);
+            reject(new Error('Worker closed before initialization'));
+            for (const { rej } of pending.values()) rej(new Error('closed'));
+            pending.clear();
+            try { w.terminate(); } catch {}
+          },
+        };
+        branches.push(api);
+        initTimer = setTimeout(() => reject(new Error(`Worker ${name} initialization timed out`)), 30000);
+        let initialized = false;
+        w.onerror = (e) => {
+          const err = new Error(e?.message || `Worker ${name} failed`);
+          if (!initialized) reject(err);
+          else cb.onError?.(err);
+        };
+        w.onmessage = ({ data }) => {
+          if (data.type === 'ready') {
+            clearTimeout(initTimer);
+            initialized = true;
+            resolve(api);
+            return;
+          }
+          const slot = pending.get(data.id);
+          if (slot) {
+            pending.delete(data.id);
+            if (data.type === 'done') slot.res(new Float32Array(data.out));
+            else slot.rej(new Error(data.message || 'worker error'));
+          } else if (data.type === 'error') {
+            const err = new Error(data.message || `Worker ${name} error`);
+            if (!initialized) reject(err);
+            else cb.onError?.(err);
+          }
+        };
+        w.postMessage({ type: 'init', ortBase, modelUrl: getUrl(`models/fast/${name}.onnx`) });
+      });
+    }
+
+    cb.onStatus?.('กำลังเตรียมโหมดเร็วพิเศษในเบราว์เซอร์…');
+    // Load all 3 small branch workers in parallel (~0.5–1.5s total)
+    let workers;
+    try {
+      workers = await Promise.all(branchFiles.map((n) => spawnBranch(n)));
+    } catch (error) {
+      for (const branch of branches) branch.close();
+      throw error;
+    }
+    const cleanup = new FastKaraokeCleanup(dsp);
+    const HOP = 128;
+
+    let previous = new Float32Array(2 * HOP);
+    let expectedFrame = null;
+    let prevMask = 0;
+    let closed = false;
+    let busy = false;
+    const queue = [];
+
+    function resetStream() {
+      previous.fill(0);
+      expectedFrame = null;
+      prevMask = 0;
+      cleanup.reset();
+    }
+
+    async function processOne(pkt) {
+      const { frame, mask, audio } = pkt;
+      const t0 = performance.now();
+      let forceResetAll = false;
+      if (expectedFrame === null || frame !== expectedFrame) {
+        resetStream();
+        forceResetAll = true;
+      }
+      const selected = [];
+      const resets = [];
+      for (let i = 0; i < 3; i++) {
+        if (mask & (1 << i)) {
+          selected.push(i);
+          resets.push(forceResetAll || !(prevMask & (1 << i)));
+        }
+      }
+      prevMask = mask;
+
+      // Build original = [previous(128), audio(0..383)] for L and R
+      const original = new Float32Array(2 * PACKET_FRAMES);
+      original.set(previous.subarray(0, HOP), 0);
+      original.set(audio.subarray(0, PACKET_FRAMES - HOP), HOP);
+      original.set(previous.subarray(HOP, 2 * HOP), PACKET_FRAMES);
+      original.set(audio.subarray(PACKET_FRAMES, 2 * PACKET_FRAMES - HOP), PACKET_FRAMES + HOP);
+
+      const nextPrevious = new Float32Array(2 * HOP);
+      nextPrevious.set(audio.subarray(PACKET_FRAMES - HOP, PACKET_FRAMES), 0);
+      nextPrevious.set(audio.subarray(2 * PACKET_FRAMES - HOP, 2 * PACKET_FRAMES), HOP);
+
+      const stemResults = selected.length
+        ? await Promise.all(selected.map((idx, pos) => workers[idx].run(audio.slice(), resets[pos])))
+        : [];
+      if (closed) return;
+
+      const output = new Float32Array(4 * 2 * PACKET_FRAMES);
+      const stride = 2 * PACKET_FRAMES;
+      for (let pos = 0; pos < selected.length; pos++) {
+        output.set(stemResults[pos], selected[pos] * stride);
+      }
+      if (mask === 7) {
+        const dOff = 0, bOff = stride, vOff = 2 * stride, oOff = 3 * stride;
+        for (let i = 0; i < stride; i++) {
+          output[oOff + i] = original[i] - (output[dOff + i] + output[bOff + i] + output[vOff + i]);
+        }
+      }
+
+      previous = nextPrevious;
+      expectedFrame = frame + PACKET_FRAMES;
+      const delayed = cleanup.push(original, output, mask === 4);
+
+      const outBuf = new ArrayBuffer(4 + 4 * 2 * PACKET_FRAMES * 4);
+      new DataView(outBuf).setInt32(0, frame - HOP - PACKET_FRAMES, true);
+      new Float32Array(outBuf, 4).set(delayed);
+      cb.onPerformance?.(performance.now() - t0);
+      cb.onStemPacket?.(outBuf);
+    }
+
+    async function drain() {
+      if (busy || closed) return;
+      busy = true;
+      try {
+        while (queue.length && !closed) {
+          // Bound queue to avoid latency buildup if tab stalls briefly
+          if (queue.length > 10) queue.splice(0, queue.length - 4);
+          const pkt = queue.shift();
+          await processOne(pkt);
+        }
+      } catch (err) {
+        if (!closed) cb.onError?.(err);
+      } finally {
+        busy = false;
+      }
+    }
+
+    return {
+      backend: 'wasm',
+      delayMs: 116, // 5120 frames (~0.116s) — smooth against JS timer jitter, zero video sync overlay needed
+      setCallbacks(next) {
+        cb = { ...cb, ...next };
+      },
+      send(arrayBuffer) {
+        if (closed) return;
+        const view = new DataView(arrayBuffer);
+        const frame = view.getInt32(0, true);
+        const mask = view.getUint32(4, true);
+        const audio = new Float32Array(arrayBuffer, 8).slice();
+        queue.push({ frame, mask, audio });
+        drain();
+      },
+      async close() {
+        closed = true;
+        queue.length = 0;
+        for (const w of workers) w.close();
+      },
+    };
+  }
+
   return {
     createBrowserSession,
     createLiveAdapter,
+    createFastBrowserAdapter,
+    FastKaraokeCleanup,
     separateFullSong,
     hasWebGpu,
   };

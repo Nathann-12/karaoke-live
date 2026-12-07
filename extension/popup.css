@@ -23,7 +23,7 @@
 [hidden] { display: none !important; }
 
 body {
-  width: 344px;
+  width: 356px;
   margin: 0;
   padding: 16px;
   background:
@@ -134,8 +134,8 @@ body {
 
 .segmented {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
   padding: 4px;
   border-radius: 11px;
   background: #1b1618;
@@ -145,17 +145,17 @@ body {
 .seg-btn {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
+  align-items: center;
   justify-content: center;
-  gap: 1px;
+  gap: 2px;
   width: 100%;
-  padding: 8px 10px;
+  padding: 8px 6px;
   border-radius: 8px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-muted);
   font: inherit;
-  text-align: left;
+  text-align: center;
   cursor: pointer;
   transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
 }
@@ -178,9 +178,10 @@ body {
 }
 
 .seg-title {
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 700;
   line-height: 1.25;
+  white-space: nowrap;
 }
 
 .seg-btn[aria-checked="true"] .seg-title {
@@ -188,9 +189,18 @@ body {
 }
 
 .seg-sub {
-  font-size: 10.5px;
+  font-size: 10px;
   color: var(--text-soft);
   line-height: 1.25;
+  white-space: nowrap;
+}
+
+.fast-note {
+  margin: 0;
+  padding: 6px 8px 2px;
+  font-size: 11.5px;
+  color: var(--live);
+  line-height: 1.4;
 }
 
 .seg-btn[aria-checked="true"] .seg-sub {
@@ -404,22 +414,130 @@ body {
 
 /* Mixer card */
 .mixer {
-  margin-top: 12px;
-  padding: 12px;
+  margin-top: 10px;
+  padding: 11px 12px;
   border-radius: 14px;
   background: var(--surface);
   border: 1px solid var(--border);
+}
+
+/* Key detector + Transpose stepper */
+.key-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 9px;
+  margin-bottom: 9px;
+  border-bottom: 1px solid #382c30;
+}
+
+.key-info {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.key-label {
+  font-size: 11.5px;
+  color: var(--text-soft);
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.key-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(255, 169, 119, 0.14);
+  border: 1px solid rgba(255, 169, 119, 0.42);
+  color: var(--accent-bright);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.key-badge.is-waiting {
+  background: #2b2226;
+  border-color: #46363b;
+  color: var(--text-soft);
+  font-weight: 500;
+}
+
+.transpose-ctrl {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 9px;
+  background: #1b1618;
+  border: 1px solid #3d3034;
+  flex-shrink: 0;
+}
+
+.step-btn,
+.step-val {
+  min-width: 28px;
+  height: 26px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.14s, color 0.14s;
+}
+
+.step-btn {
+  background: #2e2428;
+  color: #f0d7cc;
+}
+
+.step-btn:hover:not(:disabled) {
+  background: #423338;
+  color: var(--accent-bright);
+}
+
+.step-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.step-val {
+  min-width: 34px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+
+.step-val:hover {
+  background: #2a2124;
+  color: var(--text);
+}
+
+.step-val.is-shifted {
+  color: var(--accent-bright);
+  background: rgba(255, 169, 119, 0.14);
 }
 
 .presets {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 6px;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
 }
 
 .chip {
-  padding: 6px 6px;
+  padding: 5px 6px;
   border-radius: 9px;
   border: 1px solid #513e44;
   background: #2e2428;
@@ -447,12 +565,12 @@ body {
 
 .sliders {
   display: grid;
-  gap: 9px;
+  gap: 7px;
 }
 
 .track-row {
   display: grid;
-  gap: 4px;
+  gap: 3px;
 }
 
 .track-meta {

@@ -106,6 +106,10 @@ const { TimelineCache, PACKET_FRAMES } = require('./extension/timeline-cache.js'
   assert.ok(Math.abs(out[0][127] - 0.55) < 0.01, `expected cached vocal-muted 0.55, got ${out[0][127]}`);
   // Live input packets must NOT be posted to backend while playing from cache
   assert.equal(m.posted.filter((x) => x instanceof ArrayBuffer).length, 0);
+  const keyAudio = m.posted.filter((x) => x?.type === 'cache-key-audio');
+  assert.equal(keyAudio.length, 1);
+  assert.equal(keyAudio[0].samples.length, PACKET_FRAMES);
+  assert.ok(keyAudio[0].samples.every((value) => Math.abs(value - 0.8) < 0.001));
 
   // Verify drift sync ignores tiny <45ms drift (1920 samples) and snaps when >2000 samples off
   m.port.onmessage({ data: { type: 'cache-sync', samplePos: 105 * 512 } });

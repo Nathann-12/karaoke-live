@@ -16,6 +16,10 @@ const m = inlineCtx.__karaokeInlineSync._math;
 assert.equal(m.computeEffectiveDelay(9500, 58, 120, 0), 9678);
 assert.equal(m.computeEffectiveDelay(2500, 60, 120, -150), 2530);
 assert.equal(m.computeEffectiveDelay(2500, 0, 120, -5000), 200);
+assert.equal(m.slewAudioLatency(30, 130, 100), 42);
+assert.equal(m.slewAudioLatency(130, 30, 100), 118);
+assert.equal(m.slewAudioLatency(30, 130, 10000), 60, 'a hidden tab must not jump on the next animation frame');
+assert.equal(m.slewAudioLatency(127, 130, 100), 130);
 
 const q = [
   { tsMs: 1000, keyFrame: true },
@@ -43,6 +47,50 @@ assert.equal(m.lookupCaption(caps, 1500), 'first', 'non-destructive lookup must 
 
 assert.deepEqual(Array.from(m.fitEvenDimensions(1920, 1080, 854, 480)), [852, 480]);
 assert.deepEqual(Array.from(m.fitEvenDimensions(640, 360, 854, 480)), [640, 360]);
+
+// Native cached video keeps advancing while the clock message and sound travel.
+{
+  let receive;
+  const messages = [];
+  const ctx = vm.createContext({
+    performance: { timeOrigin: 100000, now: () => 500 },
+    chrome: { runtime: {
+      id: 'test',
+      getURL: path => path,
+      onConnect: { addListener() {} },
+      onMessage: { addListener(listener) { receive = listener; } },
+    } },
+    messages,
+  });
+  vm.runInContext(fs.readFileSync('extension/offscreen.js', 'utf8'), ctx);
+  vm.runInContext(`session = { tabId: 2, cacheActive: true, audioLatencyMs: 60,
+    node: { port: { postMessage: message => messages.push(message) } } }`, ctx);
+  receive({ target: 'audio', type: 'cache-sync', mediaTimeSec: 4, measuredAtMs: 100480 },
+    { id: 'test', tab: { id: 2 } }, () => {});
+  assert.equal(messages[0].samplePos, Math.round(4.080 * 44100));
+
+  const clock = vm.runInContext(`(() => {
+    const audio = { state: "running", baseLatency: 0.01, outputLatency: 0.02 };
+    const tracker = createOutputClock(audio);
+    return {
+      read(now, queued, age = 10) {
+        audio.currentTime = now / 1000;
+        audio.getOutputTimestamp = () => ({
+          performanceTime: now - age,
+          contextTime: audio.currentTime - (queued + age) / 1000,
+        });
+        return tracker.read(now);
+      },
+      withoutTimestamps() { delete audio.getOutputTimestamp; return tracker.read(6000); },
+    };
+  })()`, ctx);
+  assert.equal(clock.read(1000, 70), 30, 'use reported latency until observations agree');
+  assert.equal(clock.read(1250, 71), 30);
+  assert.equal(clock.read(1500, 69), 70);
+  assert.equal(clock.read(2000, 400), 71, 'ignore a single bad timestamp');
+  assert.equal(clock.read(2250, 72, 300), 30, 'stale timestamp falls back to reported latency');
+  assert.equal(clock.withoutTimestamps(), 30);
+}
 
 // 2. Test LiveMixer custom delayFrames (adaptive six-stem mode), Pause-in-place, and Seek Flush
 let Mixer;

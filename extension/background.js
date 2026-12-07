@@ -1,5 +1,6 @@
 const offscreenUrl = chrome.runtime.getURL("offscreen.html");
 let creating;
+let starting = false;
 
 async function hasAudioPage() {
   const contexts = await chrome.runtime.getContexts({
@@ -27,32 +28,42 @@ async function ensureAudioPage() {
   }
 }
 
+async function startCapture(message) {
+  await ensureAudioPage();
+  const current = await chrome.runtime.sendMessage({ target: "audio", type: "status" });
+  if (current.active && current.tabId === message.tabId) return current;
+  if (current.active) await chrome.runtime.sendMessage({ target: "audio", type: "stop" });
+  const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: message.tabId });
+  const started = await chrome.runtime.sendMessage({ target: "audio", type: "start", streamId, tabId: message.tabId, syncVideo: !!message.syncVideo, mode: message.mode, inlineVideo: true, engine: message.engine || "auto" });
+  if (started.active && started.syncVideo) {
+    try {
+      await chrome.scripting.executeScript({ target: { tabId: message.tabId }, files: ["inline-sync.js"] });
+      const delay = started.delayMs || (started.mode === "six" ? 14000 : 2500);
+      const result = await chrome.tabs.sendMessage(message.tabId, { target: "inline-sync", type: "start", mode: started.mode, delay, audioLatencyMs: started.audioLatencyMs || 0 });
+      if (!result?.ok) throw new Error(result?.error || "เปิดภาพซิงก์บน YouTube ไม่สำเร็จ");
+    } catch (error) {
+      await chrome.runtime.sendMessage({ target: "audio", type: "stop" });
+      throw error;
+    }
+  } else if (started.active) {
+    // Best-effort transport sync so Pause/Seek still freeze/flush audio even without video overlay.
+    try {
+      await chrome.scripting.executeScript({ target: { tabId: message.tabId }, files: ["inline-sync.js"] });
+      await chrome.tabs.sendMessage(message.tabId, { target: "inline-sync", type: "start-transport" });
+    } catch {}
+  }
+  return started;
+}
+
 async function route(message) {
   if (message.type === "start") {
-    await ensureAudioPage();
-    const current = await chrome.runtime.sendMessage({ target: "audio", type: "status" });
-    if (current.active && current.tabId === message.tabId) return current;
-    if (current.active) await chrome.runtime.sendMessage({ target: "audio", type: "stop" });
-    const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: message.tabId });
-    const started = await chrome.runtime.sendMessage({ target: "audio", type: "start", streamId, tabId: message.tabId, syncVideo: !!message.syncVideo, mode: message.mode, inlineVideo: true, engine: message.engine || "auto" });
-    if (started.active && started.syncVideo) {
-      try {
-        await chrome.scripting.executeScript({ target: { tabId: message.tabId }, files: ["inline-sync.js"] });
-        const delay = started.delayMs || (started.mode === "six" ? 14000 : 2500);
-        const result = await chrome.tabs.sendMessage(message.tabId, { target: "inline-sync", type: "start", delay, audioLatencyMs: started.audioLatencyMs || 0 });
-        if (!result?.ok) throw new Error(result?.error || "เปิดภาพซิงก์บน YouTube ไม่สำเร็จ");
-      } catch (error) {
-        await chrome.runtime.sendMessage({ target: "audio", type: "stop" });
-        throw error;
-      }
-    } else if (started.active) {
-      // Best-effort transport sync so Pause/Seek still freeze/flush audio even without video overlay.
-      try {
-        await chrome.scripting.executeScript({ target: { tabId: message.tabId }, files: ["inline-sync.js"] });
-        await chrome.tabs.sendMessage(message.tabId, { target: "inline-sync", type: "start-transport" });
-      } catch {}
+    if (starting) return { active: false, error: "กำลังเริ่มคาราโอเกะในอีกหน้าต่างหนึ่ง" };
+    starting = true;
+    try {
+      return await startCapture(message);
+    } finally {
+      starting = false;
     }
-    return started;
   }
   if (!(await hasAudioPage())) return { active: false };
   const result = await chrome.runtime.sendMessage({ ...message, target: "audio" });
@@ -72,7 +83,7 @@ chrome.tabs?.onUpdated?.addListener((tabId, changeInfo) => {
       await chrome.scripting.executeScript({ target: { tabId }, files: ["inline-sync.js"] });
       if (current.syncVideo) {
         const delay = current.delayMs || (current.mode === "six" ? 14000 : 2500);
-        await chrome.tabs.sendMessage(tabId, { target: "inline-sync", type: "start", delay, audioLatencyMs: current.audioLatencyMs || 0 });
+        await chrome.tabs.sendMessage(tabId, { target: "inline-sync", type: "start", mode: current.mode, delay, audioLatencyMs: current.audioLatencyMs || 0 });
       } else {
         await chrome.tabs.sendMessage(tabId, { target: "inline-sync", type: "start-transport" });
       }

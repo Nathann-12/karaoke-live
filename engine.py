@@ -24,6 +24,7 @@ INPUT_BYTES = INPUT_HEADER.size + 2 * PACKET_FRAMES * 4
 HOST = "127.0.0.1"
 PORT = 46237
 EXTENSION_ORIGIN = "chrome-extension://dndhieblpnknchfanhinnjnckjidjemb"
+STORE_ORIGIN = "chrome-extension://dmggpjnbifimniagmkmkniojfjebhipm"
 MODEL_URL = "https://github.com/sweetspotsoundsystem/StemgenRT-5.8/releases/download/v0.7.0/independent.onnx"
 MODEL_DIGEST = "0a49388dd2a47986ab9a161c8764c22853b4d601c188ac052eb530f076d513c7"
 MODEL_BYTES = 31_946_241
@@ -227,7 +228,7 @@ async def run_server(separator):
             log.event('session_end')
             print("Chrome disconnected.", flush=True)
 
-    async with serve(handle, HOST, PORT, origins=[EXTENSION_ORIGIN], compression=None, max_size=INPUT_BYTES, max_queue=4):
+    async with serve(handle, HOST, PORT, origins=(EXTENSION_ORIGIN, STORE_ORIGIN), compression=None, max_size=INPUT_BYTES, max_queue=4):
         print("Karaoke is ready. Open a YouTube video and click the Chrome extension.", flush=True)
         await asyncio.Future()
 

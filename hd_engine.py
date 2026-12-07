@@ -22,6 +22,8 @@ INPUT = struct.Struct('<iI')
 HEADER = struct.Struct('<i')
 INPUT_BYTES = INPUT.size + 2 * PACKET_FRAMES * 4
 ORIGIN = 'chrome-extension://dndhieblpnknchfanhinnjnckjidjemb'
+STORE_ORIGIN = 'chrome-extension://dmggpjnbifimniagmkmkniojfjebhipm'
+ALLOWED_ORIGINS = (ORIGIN, STORE_ORIGIN)
 URL = 'https://huggingface.co/lissette/uvr/resolve/main/MDX-Net/UVR-MDX-NET-Inst_HQ_3.onnx'
 DIGEST = '317554b07fe1ea5279a77f2b1520a41ea4b93432560c4ffd08792c30fddf9adc'
 
@@ -113,7 +115,16 @@ async def serve_audio(model, port=46238):
                     stems[2] = vocal[:, span]
                     await socket.send(HEADER.pack(start + i * PACKET_FRAMES) + stems.tobytes())
                 queue.task_done()
-        task = asyncio.create_task(worker())
+        async def run_worker():
+            try:
+                await worker()
+            except ConnectionClosed:
+                pass
+            except Exception as error:
+                log.event('inference_failed', error_type=type(error).__name__)
+                await socket.close(1011, 'HD inference failed')
+
+        task = asyncio.create_task(run_worker())
         try:
             await socket.send('ready:hd')
             async for packet in socket:
@@ -153,7 +164,7 @@ async def serve_audio(model, port=46238):
                 pass
             active = False
             log.event('session_end')
-    async with serve(handle, '127.0.0.1', port, origins=[ORIGIN], compression=None, max_size=INPUT_BYTES, max_queue=16):
+    async with serve(handle, '127.0.0.1', port, origins=ALLOWED_ORIGINS, compression=None, max_size=INPUT_BYTES, max_queue=16):
         print('HD karaoke ready. Open YouTube and start the extension.', flush=True)
         await asyncio.Future()
 

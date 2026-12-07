@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>คาราโอเกะสด</title>
   <link rel="stylesheet" href="popup.css">
+  <script src="key-detector.js" defer></script>
   <script src="popup.js" defer></script>
 </head>
 <body>
@@ -21,17 +22,21 @@
 
   <section id="setupPanel" class="panel" aria-label="ตั้งค่าการใช้งาน">
     <div class="segmented" role="radiogroup" aria-label="โหมดแยกเสียง">
+      <button type="button" class="seg-btn" data-mode="fast" role="radio" aria-checked="false">
+        <span class="seg-title">เร็วพิเศษ</span>
+        <span class="seg-sub">~0.1 วิ · 4 แทร็ก</span>
+      </button>
       <button type="button" class="seg-btn" data-mode="hd" role="radio" aria-checked="true">
-        <span class="seg-title">ร้องคาราโอเกะ</span>
-        <span class="seg-sub">ตัดเสียงร้อง HD</span>
+        <span class="seg-title">ร้อง HD</span>
+        <span class="seg-sub">ตัดร้องเนียน</span>
       </button>
       <button type="button" class="seg-btn" data-mode="six" role="radio" aria-checked="false">
-        <span class="seg-title">แยก 6 แทร็ก</span>
-        <span class="seg-sub">กลอง · เบส · กีตาร์ · เปียโน</span>
+        <span class="seg-title">6 แทร็ก</span>
+        <span class="seg-sub">แยกครบ 6 ชิ้น</span>
       </button>
     </div>
 
-    <label class="switch-row" for="syncVideo">
+    <label id="syncRow" class="switch-row" for="syncVideo">
       <span class="switch-copy">
         <span class="switch-title">ซิงก์ภาพบน YouTube</span>
         <span class="switch-sub">หน่วงภาพให้ตรงกับเสียงที่แยก</span>
@@ -41,6 +46,8 @@
         <span class="switch-track" aria-hidden="true"></span>
       </span>
     </label>
+
+    <p id="fastNote" class="fast-note" hidden>หน่วงแค่ ~0.1 วิ ภาพและเสียงตรงทันที ไม่ต้องซิงก์ภาพ</p>
   </section>
 
   <button type="button" id="toggle" class="cta" data-active="false">
@@ -54,6 +61,18 @@
   </div>
 
   <section id="mixer" class="mixer" hidden aria-label="ปรับระดับเสียง">
+    <div class="key-bar">
+      <div class="key-info">
+        <span class="key-label">คีย์</span>
+        <span id="keyBadge" class="key-badge is-waiting">กำลังหาคีย์…</span>
+      </div>
+      <div class="transpose-ctrl" aria-label="ปรับคีย์เพลง (Transpose)">
+        <button type="button" id="transposeDown" class="step-btn" title="ลดคีย์ 1 เซมิโทน">−</button>
+        <button type="button" id="transposeVal" class="step-val" title="คลิกเพื่อกลับคีย์เดิม">0</button>
+        <button type="button" id="transposeUp" class="step-btn" title="เพิ่มคีย์ 1 เซมิโทน">+</button>
+      </div>
+    </div>
+
     <div class="presets" id="presets">
       <button type="button" class="chip" data-preset="karaoke">คาราโอเกะ</button>
       <button type="button" class="chip hd-only" data-preset="guide">ร้องคลอ 30%</button>
@@ -70,7 +89,7 @@
         <input id="vocals" data-stem="2" type="range" min="0" max="100" value="0">
       </div>
 
-      <div class="track-row six-stem" data-track="drums" hidden>
+      <div class="track-row multi-stem" data-track="drums" hidden>
         <div class="track-meta">
           <button type="button" class="track-name" data-mute="0" title="คลิกเพื่อปิด/เปิดเสียงแทร็กนี้">กลอง</button>
           <output for="drums">100%</output>
@@ -78,7 +97,7 @@
         <input id="drums" data-stem="0" type="range" min="0" max="100" value="100">
       </div>
 
-      <div class="track-row six-stem" data-track="bass" hidden>
+      <div class="track-row multi-stem" data-track="bass" hidden>
         <div class="track-meta">
           <button type="button" class="track-name" data-mute="1" title="คลิกเพื่อปิด/เปิดเสียงแทร็กนี้">เบส</button>
           <output for="bass">100%</output>
@@ -102,7 +121,7 @@
         <input id="piano" data-stem="5" type="range" min="0" max="100" value="100">
       </div>
 
-      <div class="track-row six-stem" data-track="other" hidden>
+      <div class="track-row multi-stem" data-track="other" hidden>
         <div class="track-meta">
           <button type="button" class="track-name" data-mute="3" title="คลิกเพื่อปิด/เปิดเสียงแทร็กนี้">เสียงอื่น ๆ</button>
           <output for="other">100%</output>

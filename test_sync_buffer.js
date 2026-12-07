@@ -1,0 +1,18 @@
+const assert = require('node:assert/strict');
+const { FrameDelay } = require('./extension/sync-buffer.js');
+let closed = 0;
+const frame = (id) => ({id, close() { closed++; }});
+const delay = new FrameDelay(2500);
+delay.push(100, frame(1));
+delay.push(200, frame(2));
+assert.equal(delay.take(2599), null);
+assert.equal(delay.take(2600).id, 1);
+assert.equal(delay.take(2700).id, 2);
+delay.push(300, frame(3));
+delay.push(400, frame(4));
+assert.equal(delay.take(3000).id, 4);
+assert.equal(closed, 1);
+delay.push(500, frame(5));
+delay.clear();
+assert.equal(closed, 2);
+console.log('Frame buffering timing and cleanup: OK');

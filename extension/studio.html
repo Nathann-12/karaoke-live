@@ -6,6 +6,8 @@
   <title>คาราโอเกะสด — แยกเสียงจากไฟล์เพลง</title>
   <link rel="stylesheet" href="studio.css">
   <script src="dsp.js" defer></script>
+  <script src="key-detector.js" defer></script>
+  <script src="pitch-shifter.js" defer></script>
   <script src="model-store.js" defer></script>
   <script src="browser-engine.js" defer></script>
   <script src="studio.js" defer></script>
@@ -95,12 +97,23 @@
         <span id="timeDur" class="time">0:00</span>
       </div>
 
-      <div class="ab-row">
-        <span class="ab-label">วนซ้อมท่อน (A–B)</span>
-        <button type="button" id="setA" class="chip">ตั้งจุด A</button>
-        <button type="button" id="setB" class="chip">ตั้งจุด B</button>
-        <button type="button" id="clearAB" class="chip">ล้างลูป</button>
-        <span id="abInfo" class="ab-info"></span>
+      <div class="controls-bar">
+        <div class="key-bar">
+          <span class="ab-label">คีย์เพลง</span>
+          <span id="studioKeyBadge" class="key-badge">—</span>
+          <div class="transpose-ctrl" aria-label="ปรับคีย์เพลง">
+            <button type="button" id="studioTransposeDown" class="step-btn" title="ลดคีย์ 1 เซมิโทน">−</button>
+            <button type="button" id="studioTransposeVal" class="step-val" title="คลิกเพื่อกลับคีย์เดิม">0</button>
+            <button type="button" id="studioTransposeUp" class="step-btn" title="เพิ่มคีย์ 1 เซมิโทน">+</button>
+          </div>
+        </div>
+        <div class="ab-row">
+          <span class="ab-label">วนซ้อมท่อน (A–B)</span>
+          <button type="button" id="setA" class="chip">ตั้งจุด A</button>
+          <button type="button" id="setB" class="chip">ตั้งจุด B</button>
+          <button type="button" id="clearAB" class="chip">ล้างลูป</button>
+          <span id="abInfo" class="ab-info"></span>
+        </div>
       </div>
 
       <div id="stemList" class="stem-list"></div>
@@ -110,6 +123,7 @@
       <summary>เกี่ยวกับโปรแกรมและเครดิตโมเดล</summary>
       <div class="about-body">
         <ul>
+          <li><strong>โหมดเร็วพิเศษ (~0.1 วิ · 4 แทร็ก):</strong> Sweetspot Sound System <em>StemgenRT-5.8</em> (CC-BY-NC-SA-4.0 · แจกฟรีไม่แสวงหากำไร)</li>
           <li><strong>โหมดคาราโอเกะ HD:</strong> Ultimate Vocal Remover (Anjok07, aufr33) · MDX-Net (KUIELab / Woosung Choi)</li>
           <li><strong>โหมดแยก 6 แทร็ก:</strong> Meta Research <em>HT-Demucs 6s</em> (MIT License)</li>
           <li><strong>ระบบประมวลผลบนเครื่อง:</strong> ONNX Runtime Web (WebGPU / WebAssembly, MIT License)</li>

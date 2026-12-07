@@ -7,6 +7,9 @@ CPU_GPU_NOTES.md
 STORE_SUBMISSION_GUIDE.md
 benchmark_*.py
 mdx_sandbox_benchmark.py
-test_release_package.cjs
+node_modules/
 *.onnx
+!extension/models/fast/bass.onnx
+!extension/models/fast/drums.onnx
+!extension/models/fast/vocals.onnx
 *.wav

@@ -5,6 +5,8 @@ const statusBox = document.querySelector("#statusBox");
 const livePill = document.querySelector("#livePill");
 const brandMark = document.querySelector("#brandMark");
 const setupPanel = document.querySelector("#setupPanel");
+const syncRow = document.querySelector("#syncRow");
+const fastNote = document.querySelector("#fastNote");
 const mixer = document.querySelector("#mixer");
 const tracks = [...document.querySelectorAll("input[data-stem]")];
 const modeButtons = [...document.querySelectorAll(".seg-btn[data-mode]")];
@@ -12,17 +14,58 @@ const presetButtons = [...document.querySelectorAll(".chip[data-preset]")];
 const muteButtons = [...document.querySelectorAll(".track-name[data-mute]")];
 const syncVideo = document.querySelector("#syncVideo");
 const openStudio = document.querySelector("#openStudio");
+const keyBadge = document.querySelector("#keyBadge");
+const transposeDown = document.querySelector("#transposeDown");
+const transposeVal = document.querySelector("#transposeVal");
+const transposeUp = document.querySelector("#transposeUp");
 
 let active = false;
 let pending = false;
-let selectedMode = "hd";
+let selectedMode = "hd"; // "fast" | "hd" | "six"
 let activeMode = "hd";
+let semitones = 0;
+let detectedKey = null;
 let mix = [1, 1, 0, 1, 1, 1];
 const lastNonZero = { 0: 100, 1: 100, 2: 100, 3: 100, 4: 100, 5: 100 };
 let tabId;
 
+function renderKeyAndTranspose() {
+  const label = semitones > 0 ? `+${semitones}` : String(semitones);
+  transposeVal.textContent = label;
+  transposeVal.classList.toggle("is-shifted", semitones !== 0);
+  transposeDown.disabled = semitones <= -6;
+  transposeUp.disabled = semitones >= 6;
+
+  if (!detectedKey) {
+    keyBadge.textContent = "กำลังหาคีย์…";
+    keyBadge.classList.add("is-waiting");
+    return;
+  }
+  keyBadge.classList.remove("is-waiting");
+  if (semitones === 0 || !globalThis.KaraokeKeyDetector) {
+    keyBadge.textContent = detectedKey.label;
+  } else {
+    const shifted = globalThis.KaraokeKeyDetector.transposeKey(detectedKey.tonic, detectedKey.mode, semitones);
+    keyBadge.textContent = `${detectedKey.label} → ${shifted.label}`;
+  }
+}
+
+function setTranspose(next) {
+  const clamped = Math.max(-6, Math.min(6, Math.round(next)));
+  if (clamped === semitones) return;
+  semitones = clamped;
+  renderKeyAndTranspose();
+  send("transpose", { semitones }).catch(refresh);
+}
+
 function send(type, fields) {
   return chrome.runtime.sendMessage({ target: "background", type, tabId, ...fields });
+}
+
+function normalizeMode(raw) {
+  if (raw === "six") return "six";
+  if (raw === "standard" || raw === "fast") return "fast";
+  return "hd";
 }
 
 function syncModeButtons(mode, disabled) {
@@ -31,6 +74,9 @@ function syncModeButtons(mode, disabled) {
     btn.setAttribute("aria-checked", String(isSel));
     btn.disabled = disabled;
   }
+  const isFast = mode === "fast";
+  if (syncRow) syncRow.hidden = isFast;
+  if (fastNote) fastNote.hidden = !isFast;
 }
 
 function updateSliderUi(slider) {
@@ -46,7 +92,8 @@ function updateSliderUi(slider) {
 
 function updatePresetHighlight() {
   const v = Math.round((mix[2] ?? 0) * 100);
-  const others = [0, 1, 3, 4, 5].map((i) => Math.round((mix[i] ?? 1) * 100));
+  const otherIdx = activeMode === "six" ? [0, 1, 3, 4, 5] : [0, 1, 3];
+  const others = otherIdx.map((i) => Math.round((mix[i] ?? 1) * 100));
   const allOthersFull = others.every((x) => x === 100);
   const allOthersZero = others.every((x) => x === 0);
 
@@ -90,7 +137,7 @@ function pushMixSoon() {
 function render(result) {
   const wasActive = active;
   active = !!result.active;
-  const modeNow = active ? (result.mode === "six" ? "six" : "hd") : selectedMode;
+  const modeNow = active ? normalizeMode(result.mode) : selectedMode;
   activeMode = modeNow;
   if (active) selectedMode = modeNow;
 
@@ -103,16 +150,26 @@ function render(result) {
 
   syncModeButtons(selectedMode, active || pending);
   syncVideo.disabled = active || pending;
-  if (active) syncVideo.checked = !!result.syncVideo;
+  if (active && activeMode !== "fast") syncVideo.checked = !!result.syncVideo;
 
   const isSix = activeMode === "six";
+  const isMulti = activeMode === "six" || activeMode === "fast";
+  for (const row of document.querySelectorAll(".multi-stem")) row.hidden = !isMulti;
   for (const row of document.querySelectorAll(".six-stem")) row.hidden = !isSix;
-  for (const chip of document.querySelectorAll(".hd-only")) chip.hidden = isSix;
-  for (const chip of document.querySelectorAll(".six-only")) chip.hidden = !isSix;
+  for (const chip of document.querySelectorAll(".hd-only")) chip.hidden = isMulti;
+  for (const chip of document.querySelectorAll(".six-only")) chip.hidden = !isMulti;
 
   setupPanel.hidden = active;
   mixer.hidden = !active;
-  if (active) updatePresetHighlight();
+  if (active) {
+    if (Number.isFinite(result.semitones)) semitones = result.semitones;
+    detectedKey = result.detectedKey || null;
+    renderKeyAndTranspose();
+    updatePresetHighlight();
+  } else {
+    semitones = 0;
+    detectedKey = null;
+  }
 
   toggle.dataset.active = String(active);
   toggleText.textContent = active
@@ -136,16 +193,19 @@ function render(result) {
     result.cacheActive ? "เล่นจากแคชทันใจ · กรอย้อนหลังได้ทันที" :
     result.ready && !audio?.signal ? "รอเสียงเพลงจากแท็บนี้…" :
     result.ready && audio.coverage < 0.9 ? "เครื่องกำลังโหลดหนัก บางช่วงจะเล่นเสียงเดิมชั่วคราว" :
-    result.ready && result.slow ? "เครื่องแยก 6 แทร็กเริ่มไม่ทัน ลองสลับใช้โหมดร้องคาราโอเกะ HD" :
-    result.ready ? (activeMode === "six"
-      ? "กำลังแยก 6 แทร็กสด · ปรับเสียงด้านล่างได้เลย"
-      : "กำลังตัดเสียงร้องสด · ปรับเสียงร้องด้านล่างได้เลย") :
+    result.ready && result.slow ? "เครื่องแยก 6 แทร็กเริ่มไม่ทัน ลองสลับใช้โหมดร้อง HD หรือเร็วพิเศษ" :
+    result.ready ? (
+      activeMode === "six" ? "กำลังแยก 6 แทร็กสด · ปรับเสียงด้านล่างได้เลย" :
+      activeMode === "fast" ? "กำลังแยกเสียงเร็วพิเศษ (~0.1 วิ) · ปรับได้ 4 แทร็ก" :
+      "กำลังตัดเสียงร้องสด · ปรับเสียงร้องด้านล่างได้เลย"
+    ) :
     active ? "กำลังเริ่มระบบเสียง…" : "เปิดเพลงบน YouTube แล้วกดเริ่ม"
   );
   if (statusLine.textContent !== message) statusLine.textContent = message;
 }
 
 async function refresh() {
+  if (pending) return;
   try {
     if (tabId == null) {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -153,7 +213,6 @@ async function refresh() {
     }
     const result = await send("status");
     if (!pending) render(result);
-    else if (result.setupMessage) statusLine.textContent = result.setupMessage;
   } catch (error) {
     if (!pending) render({ active: false, error: error.message });
   }
@@ -162,7 +221,7 @@ async function refresh() {
 for (const btn of modeButtons) {
   btn.addEventListener("click", () => {
     if (active || pending) return;
-    selectedMode = btn.dataset.mode === "six" ? "six" : "hd";
+    selectedMode = normalizeMode(btn.dataset.mode);
     syncModeButtons(selectedMode, false);
   });
 }
@@ -182,7 +241,11 @@ toggle.addEventListener("click", async () => {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (!tab?.id) throw new Error("เปิดแท็บที่เล่นเพลงก่อน");
     tabId = tab.id;
-    render(await send("start", { syncVideo: syncVideo.checked, mode: selectedMode, engine: "auto" }));
+    render(await send("start", {
+      syncVideo: selectedMode === "fast" ? false : syncVideo.checked,
+      mode: selectedMode,
+      engine: "auto",
+    }));
   } catch (error) {
     render({ active: false, error: error.message });
   } finally {
@@ -237,9 +300,14 @@ for (const chip of presetButtons) {
   });
 }
 
+transposeDown?.addEventListener("click", () => setTranspose(semitones - 1));
+transposeUp?.addEventListener("click", () => setTranspose(semitones + 1));
+transposeVal?.addEventListener("click", () => setTranspose(0));
+
 openStudio?.addEventListener("click", () => {
   chrome.tabs.create({ url: chrome.runtime.getURL("studio.html") });
 });
 
+syncModeButtons(selectedMode, false);
 refresh();
 setInterval(refresh, 700);

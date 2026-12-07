@@ -33,6 +33,8 @@ class LiveMixer extends AudioWorkletProcessor {
     this.cacheEndSample = 0;
     this.cacheSlots = new Map(); // slotIndex -> { dry: Float32Array, stems: Float32Array }
     this.cacheRequestedUpTo = 0;
+    this.cacheKeyAudio = new Float32Array(packetFrames);
+    this.cacheKeyFill = 0;
     this.stats = { frames: 0, processed: 0, inputPower: 0, outputPower: 0, change: 0 };
     this.port.onmessage = ({ data }) => {
       if (data instanceof ArrayBuffer) this.receive(data);
@@ -46,6 +48,7 @@ class LiveMixer extends AudioWorkletProcessor {
   }
 
   enterCache({ startSlot, endSlot, paused }) {
+    this.cacheKeyFill = 0;
     this.cacheMode = true;
     this.paused = !!paused;
     this.cacheSlots.clear();
@@ -79,6 +82,7 @@ class LiveMixer extends AudioWorkletProcessor {
     const drift = Math.abs(targetSamplePos - this.cacheSamplePos);
     // Only snap when drift > 45 ms (2000 samples) to avoid micro-glitches
     if (drift > 2000) {
+      this.cacheKeyFill = 0;
       this.cacheSamplePos = Math.max(0, Math.round(targetSamplePos));
       this.pauseGain = Math.min(this.pauseGain, 0.2);
       const curSlot = Math.floor(this.cacheSamplePos / packetFrames);
@@ -174,6 +178,13 @@ class LiveMixer extends AudioWorkletProcessor {
         const entry = this.cacheSlots.get(slot);
         this.pauseGain = Math.min(1, this.pauseGain + 0.0025);
         if (entry) {
+          this.cacheKeyAudio[this.cacheKeyFill++] = 0.5 * (entry.dry[off] + entry.dry[packetFrames + off]);
+          if (this.cacheKeyFill === packetFrames) {
+            const samples = this.cacheKeyAudio;
+            this.port.postMessage({ type: "cache-key-audio", samples }, [samples.buffer]);
+            this.cacheKeyAudio = new Float32Array(packetFrames);
+            this.cacheKeyFill = 0;
+          }
           let corrL = 0, corrR = 0;
           for (let stem = 0; stem < this.stemCount; stem++) {
             this.gains[stem] += (this.mix[stem] - this.gains[stem]) * 0.005;

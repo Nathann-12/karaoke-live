@@ -15,7 +15,7 @@ from websockets.asyncio.server import serve
 from websockets.exceptions import ConnectionClosed
 
 from diagnostics import Diagnostics, parse_telemetry
-from hd_engine import HEADER, INPUT, INPUT_BYTES, ORIGIN, PACKET_FRAMES
+from hd_engine import ALLOWED_ORIGINS, HEADER, INPUT, INPUT_BYTES, ORIGIN, PACKET_FRAMES
 from six_core import (
     FastSpectrogram,
     MODEL_SAMPLES,
@@ -395,10 +395,12 @@ async def serve_six(model, port=46239):
                 await asyncio.to_thread(model.warm_for_live)
             except Exception as error:
                 print(f'Six-stem warmup failed: {error}', flush=True)
-                await socket.close(1011, 'เตรียมโมเดล 6 แทร็กไม่สำเร็จ')
-                if hasattr(model, 'release_idle'):
-                    model.release_idle()
-                active = False
+                try:
+                    await socket.close(1011, 'Six-stem warmup failed')
+                finally:
+                    active = False
+                    if hasattr(model, 'release_idle'):
+                        model.release_idle()
                 return
         left_packets = int(getattr(model, 'left_packets', EDGE_PACKETS))
         step_packets = int(getattr(model, 'step_packets', STEP_PACKETS))
@@ -455,7 +457,16 @@ async def serve_six(model, port=46239):
                     await socket.send(HEADER.pack(start + i * PACKET_FRAMES) + np.ascontiguousarray(chunk[:, :, span]).tobytes())
                 queue.task_done()
 
-        task = asyncio.create_task(worker())
+        async def run_worker():
+            try:
+                await worker()
+            except ConnectionClosed:
+                pass
+            except Exception as error:
+                log.event('inference_failed', error_type=type(error).__name__)
+                await socket.close(1011, 'Six-stem inference failed')
+
+        task = asyncio.create_task(run_worker())
         try:
             await socket.send('ready:six')
             delay_ms = int(getattr(model, 'recommended_delay_ms', 14000))
@@ -504,12 +515,12 @@ async def serve_six(model, port=46239):
                 await task
             except (asyncio.CancelledError, ConnectionClosed):
                 pass
+            active = False
             if hasattr(model, 'release_idle'):
                 model.release_idle()
-            active = False
             log.event('session_end')
 
-    async with serve(handle, '127.0.0.1', port, origins=[ORIGIN], compression=None, max_size=INPUT_BYTES, max_queue=16):
+    async with serve(handle, '127.0.0.1', port, origins=ALLOWED_ORIGINS, compression=None, max_size=INPUT_BYTES, max_queue=16):
         print('Six-stem mixer ready.', flush=True)
         await asyncio.Future()
 

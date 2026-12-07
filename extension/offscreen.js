@@ -31,6 +31,38 @@ function withTimeout(promise, milliseconds, message) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
+function createOutputClock(context) {
+  const samples = [];
+  let lastTimestamp = -1;
+  return {
+    read(now = performance.now()) {
+      const reported = Math.max(0, ((context.baseLatency || 0) + (context.outputLatency || 0)) * 1000);
+      if (context.state !== "running") {
+        samples.length = 0;
+        lastTimestamp = -1;
+        return Math.round(reported);
+      }
+      const timestamp = context.getOutputTimestamp?.();
+      const age = now - timestamp?.performanceTime;
+      const queuedMs = (context.currentTime - timestamp?.contextTime) * 1000 - age;
+      // The render position moves in blocks. Filter several snapshots and
+      // ignore stale timestamps around startup or an output device change.
+      if (age >= 0 && age <= 150 && queuedMs >= 0 && queuedMs <= 2000 &&
+          timestamp.contextTime > 0 && timestamp.contextTime > lastTimestamp) {
+        lastTimestamp = timestamp.contextTime;
+        samples.push(queuedMs);
+        if (samples.length > 5) samples.shift();
+      } else if (!(age >= 0 && age <= 150)) {
+        samples.length = 0;
+        lastTimestamp = -1;
+      }
+      if (samples.length < 3) return Math.round(reported);
+      const sorted = samples.slice().sort((a, b) => a - b);
+      return Math.round(sorted[Math.floor(sorted.length / 2)]);
+    },
+  };
+}
+
 function status() {
   return {
     active: !!session,
@@ -48,6 +80,8 @@ function status() {
     setupMessage: session?.setupMessage,
     cacheActive: session?.cacheActive ?? false,
     cachedSeconds: session?.timelineCache?.stats().seconds ?? 0,
+    semitones: session?.semitones ?? 0,
+    detectedKey: session?.keyDetector?.getKey() ?? null,
     error: lastError,
   };
 }
@@ -58,6 +92,7 @@ async function stop(current = session, error) {
   session = undefined;
   lastError = error;
   if (current.videoTimer) clearInterval(current.videoTimer);
+  if (current.syncClockTimer) clearInterval(current.syncClockTimer);
   current.videoBuffer?.clear();
   current.videoElement?.pause();
   if (viewerPort) { try { viewerPort.postMessage({ type: "stopped" }); } catch {} }
@@ -194,6 +229,9 @@ async function start(streamId, tabId, syncVideo, requestedMode, inlineVideo, eng
     frameAnchor: null,
     cacheActive: false,
     cacheEndSlot: 0,
+    semitones: 0,
+    keyDetector: typeof KaraokeKeyDetector !== "undefined" ? new KaraokeKeyDetector.LiveKeyDetector(44100) : null,
+    lastVideoId: null,
     setupMessage: "กำลังเชื่อมต่อเอนจินแยกเสียง…",
   };
   session = current;
@@ -219,9 +257,29 @@ async function start(streamId, tabId, syncVideo, requestedMode, inlineVideo, eng
     });
     let socket = null;
     let browserSession = null;
-    const modeTarget = requestedMode === "six" ? "six" : "hd";
+    let fastAdapter = null;
+    const modeTarget = requestedMode === "six" ? "six" : requestedMode === "fast" ? "standard" : "hd";
 
-    if (enginePreference !== "browser") {
+    if (modeTarget === "standard") {
+      if (enginePreference !== "local" && typeof KaraokeBrowserEngine !== "undefined" && KaraokeBrowserEngine.createFastBrowserAdapter) {
+        fastAdapter = await KaraokeBrowserEngine.createFastBrowserAdapter({
+          onStatus: (msg) => { if (session === current) current.setupMessage = msg; },
+        });
+        if (session !== current) {
+          await fastAdapter.close();
+          return status();
+        }
+        current.mode = "standard";
+        current.delayMs = fastAdapter.delayMs;
+        current.engineBackend = "browser:wasm";
+      } else {
+        try {
+          socket = await connect(current, engineUrl, 2000);
+        } catch {
+          throw new Error("โหมดเร็วพิเศษไม่พร้อมใช้งาน");
+        }
+      }
+    } else if (enginePreference !== "browser") {
       const localTimeout = enginePreference === "local" ? 2500 : 500;
       try {
         socket = modeTarget === "six"
@@ -238,7 +296,7 @@ async function start(streamId, tabId, syncVideo, requestedMode, inlineVideo, eng
       }
     }
 
-    if (!socket) {
+    if (!socket && !fastAdapter) {
       if (typeof KaraokeBrowserEngine === "undefined") {
         throw new Error("ไม่พบเอนจินในเบราว์เซอร์ กรุณาเปิดโปรแกรมเสียงบนเครื่อง");
       }
@@ -260,24 +318,31 @@ async function start(streamId, tabId, syncVideo, requestedMode, inlineVideo, eng
     current.setupMessage = undefined;
     if (current.mode === "six") current.mix = [1, 1, 0, 1, 1, 1];
     if (current.mode === "six") current.performance = new PerformancePolicy(current.deadlineMs || 5851);
-    if (syncVideo && current.mode !== "hd" && current.mode !== "six") {
-      throw new Error("ซิงก์ภาพใช้กับโหมด HD หรือ 6 แทร็ก");
-    }
+    const effectiveSyncVideo = current.mode === "standard" ? false : syncVideo;
     if (typeof TimelineCache !== "undefined" && (current.mode === "hd" || current.mode === "six")) {
       current.timelineCache = new TimelineCache(current.mode);
     }
-    current.syncVideo = syncVideo;
+    current.syncVideo = effectiveSyncVideo;
     current.inlineVideo = inlineVideo;
     if (socket) {
-      socket.addEventListener("close", (event) => stop(current, event.reason === "CPU cannot keep up"
-        ? "เครื่องประมวลผล 6 แทร็กไม่ทัน ลองปิดโปรแกรมอื่นหรือใช้โหมด HD"
-        : "โปรแกรมเสียงถูกปิด เปิดใหม่แล้วลองอีกครั้ง"), { once: true });
+      socket.addEventListener("close", (event) => {
+        const message = event.reason === "CPU cannot keep up"
+          ? "เครื่องประมวลผล 6 แทร็กไม่ทัน ลองปิดโปรแกรมอื่นหรือใช้โหมด HD"
+          : event.reason === "GPU cannot keep up"
+            ? "เครื่องประมวลผล HD ไม่ทัน ลองใช้โหมดเร็วพิเศษ"
+            : event.code === 1011
+              ? "โมเดลแยกเสียงหยุดทำงาน ลองเริ่มใหม่หรือเปลี่ยนโหมด"
+              : "โปรแกรมเสียงถูกปิด เปิดใหม่แล้วลองอีกครั้ง";
+        stop(current, message);
+      }, { once: true });
       if (socket.readyState !== WebSocket.OPEN) throw new Error("โปรแกรมเสียงตัดการเชื่อมต่อ");
     }
 
     const context = new AudioContext({ sampleRate: 44100, latencyHint: "interactive" });
     current.context = context;
     await context.audioWorklet.addModule(chrome.runtime.getURL("live-mixer.js"));
+    await context.audioWorklet.addModule(chrome.runtime.getURL("pitch-shifter.js"));
+    await context.audioWorklet.addModule(chrome.runtime.getURL("pitch-worklet.js"));
     if (session !== current) {
       return status();
     }
@@ -290,11 +355,25 @@ async function start(streamId, tabId, syncVideo, requestedMode, inlineVideo, eng
       channelCount: 2,
       processorOptions: { mix: current.mix, mode: current.mode, delayFrames },
     });
+    const pitchNode = new AudioWorkletNode(context, "karaoke-pitch-shifter", {
+      numberOfInputs: 1,
+      numberOfOutputs: 1,
+      outputChannelCount: [2],
+      channelCount: 2,
+      processorOptions: { semitones: current.semitones || 0 },
+    });
     current.node = node;
-    const readAudioLatencyMs = () => Math.round(((context.baseLatency || 0) + (context.outputLatency || 0)) * 1000);
-    current.audioLatencyMs = readAudioLatencyMs();
-    const pushSyncLatency = () => {
-      const next = readAudioLatencyMs();
+    current.pitchNode = pitchNode;
+    const outputClock = createOutputClock(context);
+    let outputLatencyMs = outputClock.read();
+    current.audioLatencyMs = outputLatencyMs;
+    const pushSyncLatency = (sampleOutput = false) => {
+      if (session !== current) return;
+      if (sampleOutput) outputLatencyMs = outputClock.read();
+      const pitchLatencyMs = current.semitones
+        ? Math.round(KaraokePitchShifter.PITCH_SHIFT_LATENCY_FRAMES * 1000 / context.sampleRate)
+        : 0;
+      const next = outputLatencyMs + pitchLatencyMs;
       if (Math.abs(next - (current.audioLatencyMs || 0)) >= 15) {
         current.audioLatencyMs = next;
         if (current.inlineVideo && current.syncVideo) {
@@ -302,6 +381,7 @@ async function start(streamId, tabId, syncVideo, requestedMode, inlineVideo, eng
         }
       }
     };
+    current.pushSyncLatency = pushSyncLatency;
 
     const deliverStemPacket = (buf) => {
       if (session !== current || !(buf instanceof ArrayBuffer) || buf.byteLength === 0) return;
@@ -331,6 +411,12 @@ async function start(streamId, tabId, syncVideo, requestedMode, inlineVideo, eng
         }
         if (data instanceof ArrayBuffer) deliverStemPacket(data);
       });
+    } else if (fastAdapter) {
+      fastAdapter.setCallbacks({
+        onStemPacket: deliverStemPacket,
+        onError: (err) => stop(current, "เอนจินโหมดเร็วพิเศษหยุดทำงาน: " + (err?.message || err)),
+      });
+      current.browserAdapter = fastAdapter;
     } else if (browserSession) {
       current.browserAdapter = KaraokeBrowserEngine.createLiveAdapter(browserSession, {
         onStemPacket: deliverStemPacket,
@@ -345,6 +431,9 @@ async function start(streamId, tabId, syncVideo, requestedMode, inlineVideo, eng
       if (data instanceof ArrayBuffer) {
         const frame = new DataView(data).getInt32(0, true);
         current.lastSentFrame = frame;
+        if (current.keyDetector && !current.cacheActive) {
+          current.keyDetector.pushStereoPlanar(new Float32Array(data, 8), 512);
+        }
         if (current.timelineCache && !current.cacheActive) {
           current.pendingDry.set(frame, new Float32Array(data, 8).slice());
           if (current.pendingDry.size > 1600) {
@@ -356,10 +445,11 @@ async function start(streamId, tabId, syncVideo, requestedMode, inlineVideo, eng
         else if (current.browserAdapter) current.browserAdapter.send(data);
       } else if (data.type === "playing") {
         current.ready = true;
-        pushSyncLatency();
         diagnose(current, "playing", { missed: current.missed });
       } else if (data.type === "missed") {
         current.missed++;
+      } else if (data.type === "cache-key-audio") {
+        if (current.cacheActive) current.keyDetector?.pushMono(data.samples);
       } else if (data.type === "cache-need") {
         pushCacheSlots(current, data.fromSlot, 70);
       } else if (data.type === "cache-exhausted") {
@@ -368,7 +458,6 @@ async function start(streamId, tabId, syncVideo, requestedMode, inlineVideo, eng
         chrome.runtime.sendMessage({ target: "sync-cache-exhausted", tabId: current.tabId }).catch(() => {});
       } else if (data.type === "audio") {
         current.audio = data;
-        pushSyncLatency();
         if (socket && performance.now() - lastDiagnostic >= 2000) {
           lastDiagnostic = performance.now();
           diagnose(current, "audio", {
@@ -380,9 +469,12 @@ async function start(streamId, tabId, syncVideo, requestedMode, inlineVideo, eng
     };
     node.addEventListener("processorerror", () => stop(current, "มิกเซอร์เสียงหยุดทำงาน"));
     context.createMediaStreamSource(stream).connect(node);
-    node.connect(context.destination);
+    node.connect(pitchNode);
+    pitchNode.connect(context.destination);
     await withTimeout(context.resume(), 2500, "Chrome ยังไม่เปิดเสียงจากแท็บนี้");
-    current.audioLatencyMs = readAudioLatencyMs();
+    if (session !== current) return status();
+    pushSyncLatency(true);
+    if (current.mode !== "standard") current.syncClockTimer = setInterval(() => pushSyncLatency(true), 250);
     diagnose(current, "started", { sample_rate: context.sampleRate, sync_video: syncVideo, mix: current.mix, delay_ms: current.delayMs });
     if (captureVideo) await startVideo(current, stream);
     return status();
@@ -400,6 +492,10 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     return;
   }
   if (message.type === "media-clock" && session && sender.tab?.id === session.tabId) {
+    if (message.videoId && session.lastVideoId && session.lastVideoId !== message.videoId) {
+      session.keyDetector?.reset();
+    }
+    if (message.videoId) session.lastVideoId = message.videoId;
     if (session.timelineCache && !session.cacheActive && message.playbackRate === 1 && message.videoId && Number.isFinite(message.mediaTimeSec)) {
       session.timelineCache.setVideo(message.videoId);
       const targetSample = Math.max(0, Math.round((message.mediaTimeSec - 0.02) * 44100));
@@ -440,7 +536,13 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   }
   if (message.type === "cache-sync" && session && sender.tab?.id === session.tabId) {
     if (session.cacheActive && Number.isFinite(message.mediaTimeSec)) {
-      session.node?.port.postMessage({ type: "cache-sync", samplePos: Math.round(message.mediaTimeSec * 44100) });
+      // Cached playback uses the native picture. Select the audio sample that
+      // will match the picture at speaker output time, including pitch latency.
+      const age = Number.isFinite(message.measuredAtMs)
+        ? Math.max(0, Math.min(125, performance.timeOrigin + performance.now() - message.measuredAtMs))
+        : 0;
+      const leadSec = (age + (session.audioLatencyMs || 0)) / 1000;
+      session.node?.port.postMessage({ type: "cache-sync", samplePos: Math.round((message.mediaTimeSec + leadSec) * 44100) });
     }
     respond({ ok: true });
     return;
@@ -451,6 +553,8 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         session.cacheActive = false;
         session.frameAnchor = null;
         session.pendingDry?.clear();
+        session.keyDetector?.reset();
+        session.pitchNode?.port.postMessage({ type: "reset" });
       }
       session.node?.port.postMessage({ type: "transport", action: message.action, seeking: !!message.seeking });
     }
@@ -468,6 +572,12 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     }
     stop().then(respond);
     return true;
+  }
+  if (message.type === "transpose" && session && session.tabId === message.tabId && Number.isFinite(message.semitones)) {
+    const st = Math.max(-6, Math.min(6, Math.round(message.semitones)));
+    session.semitones = st;
+    session.pitchNode?.port.postMessage({ type: "transpose", semitones: st });
+    session.pushSyncLatency?.();
   }
   if (message.type === "mix" && session && session.tabId === message.tabId && Array.isArray(message.mix) && message.mix.length === (session.mode === "six" ? 6 : 4) &&
       message.mix.every((gain) => Number.isFinite(gain) && gain >= 0 && gain <= 1)) {

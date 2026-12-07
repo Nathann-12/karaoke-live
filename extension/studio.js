@@ -34,6 +34,10 @@
   const presetAll = $('#presetAll');
   const exportWav = $('#exportWav');
   const stemList = $('#stemList');
+  const studioKeyBadge = $('#studioKeyBadge');
+  const studioTransposeDown = $('#studioTransposeDown');
+  const studioTransposeVal = $('#studioTransposeVal');
+  const studioTransposeUp = $('#studioTransposeUp');
 
   const cacheSummary = $('#cacheSummary');
   const clearModelsBtn = $('#clearModelsBtn');
@@ -42,11 +46,17 @@
   let sixInstalled = false;
   let selectedFile = null;
   let abortCtrl = null;
+  let changingModels = false;
   let activeSession = null;
   let activeSessionMode = null;
 
   // Player state
   let audioCtx = null;
+  let pitchWorkletReady = false;
+  let pitchNode = null;
+  let playbackRequest = 0;
+  let semitones = 0;
+  let detectedKey = null;
   let separated = null;
   let playing = false;
   let startedAtCtx = 0;
@@ -109,6 +119,9 @@
   importSix.addEventListener('change', async () => {
     const f = importSix.files?.[0];
     if (!f) return;
+    importSix.value = '';
+    if (abortCtrl || changingModels) return;
+    changingModels = true;
     sixNoticeText.textContent = 'กำลังบันทึกไฟล์โมเดล 6 แทร็กไว้ในเบราว์เซอร์…';
     try {
       await store.importModelFile('six', f);
@@ -121,17 +134,26 @@
       setStatus('พร้อมใช้งานโหมด 6 แทร็กแล้ว', 'ok');
     } catch (err) {
       sixNoticeText.textContent = 'นำเข้าไม่สำเร็จ: ' + err.message;
+    } finally {
+      changingModels = false;
     }
-    importSix.value = '';
   });
 
   clearModelsBtn.addEventListener('click', async () => {
-    await store.deleteModel('hd');
-    await store.deleteModel('six');
-    await activeSession?.close();
-    activeSession = null;
-    activeSessionMode = null;
-    await refreshModels();
+    if (abortCtrl || changingModels) return;
+    changingModels = true;
+    try {
+      await store.deleteModel('hd');
+      await store.deleteModel('six');
+      await activeSession?.close();
+      activeSession = null;
+      activeSessionMode = null;
+      await refreshModels();
+    } catch (err) {
+      setStatus('ล้างแคชโมเดลไม่สำเร็จ: ' + err.message, 'error');
+    } finally {
+      changingModels = false;
+    }
   });
 
   function selectFile(file) {
@@ -140,7 +162,7 @@
     dropzone.classList.add('has-file');
     fileLabel.textContent = file.name;
     fileHint.textContent = `ขนาด ${(file.size / 1048576).toFixed(2)} MB · คลิกหรือวางไฟล์ใหม่เพื่อเปลี่ยน`;
-    separateBtn.disabled = false;
+    separateBtn.disabled = !!abortCtrl;
   }
 
   dropzone.addEventListener('click', () => audioFileInput.click());
@@ -188,7 +210,8 @@
   }
 
   separateBtn.addEventListener('click', async () => {
-    if (!selectedFile) return;
+    if (!selectedFile || abortCtrl || changingModels) return;
+    const file = selectedFile;
     const mode = selectedMode;
     if (mode === 'six' && !sixInstalled) {
       sixSetupBanner.hidden = false;
@@ -205,7 +228,8 @@
     setStatus('กำลังอ่านไฟล์เพลง…');
 
     try {
-      const { left, right } = await decodeTo44100Stereo(selectedFile);
+      const { left, right } = await decodeTo44100Stereo(file);
+      if (abortCtrl.signal.aborted) throw new Error('ยกเลิกการแยกเสียง');
       const durSec = left.length / 44100;
       if (durSec > 15 * 60) {
         throw new Error('ไฟล์ยาวเกิน 15 นาที แนะนำเลือกเพลงที่สั้นกว่านี้เพื่อให้เบราว์เซอร์ทำงานลื่นไหล');
@@ -233,7 +257,8 @@
         },
         abortCtrl.signal
       );
-      loadSeparatedResult(selectedFile.name, result);
+      if (abortCtrl.signal.aborted) throw new Error('ยกเลิกการแยกเสียง');
+      loadSeparatedResult(file.name, result, left, right);
       progressFill.style.width = '100%';
       setStatus('แยกเสียงเสร็จแล้ว กดเล่นและปรับแทร็กด้านล่างได้เลย', 'ok');
     } catch (err) {
@@ -251,8 +276,55 @@
   function ensureAudioCtx() {
     if (!audioCtx || audioCtx.state === 'closed') {
       audioCtx = new AudioContext({ sampleRate: 44100, latencyHint: 'interactive' });
+      pitchWorkletReady = false;
+      pitchNode = null;
     }
     return audioCtx;
+  }
+
+  async function ensurePitchNode(ctx) {
+    if (pitchNode) return pitchNode;
+    if (!pitchWorkletReady) {
+      const getUrl = (p) => (typeof chrome !== 'undefined' && chrome.runtime?.getURL) ? chrome.runtime.getURL(p) : './' + p;
+      await ctx.audioWorklet.addModule(getUrl('pitch-shifter.js'));
+      await ctx.audioWorklet.addModule(getUrl('pitch-worklet.js'));
+      pitchWorkletReady = true;
+    }
+    if (pitchNode) return pitchNode;
+    pitchNode = new AudioWorkletNode(ctx, 'karaoke-pitch-shifter', {
+      numberOfInputs: 1,
+      numberOfOutputs: 1,
+      outputChannelCount: [2],
+      channelCount: 2,
+      processorOptions: { semitones },
+    });
+    pitchNode.connect(ctx.destination);
+    return pitchNode;
+  }
+
+  function renderStudioKey() {
+    studioTransposeVal.textContent = semitones > 0 ? `+${semitones}` : String(semitones);
+    studioTransposeVal.classList.toggle('is-shifted', semitones !== 0);
+    studioTransposeDown.disabled = semitones <= -6;
+    studioTransposeUp.disabled = semitones >= 6;
+    if (!detectedKey) {
+      studioKeyBadge.textContent = 'ไม่ทราบคีย์';
+      return;
+    }
+    if (semitones === 0 || !globalThis.KaraokeKeyDetector) {
+      studioKeyBadge.textContent = detectedKey.label;
+    } else {
+      const shifted = globalThis.KaraokeKeyDetector.transposeKey(detectedKey.tonic, detectedKey.mode, semitones);
+      studioKeyBadge.textContent = `${detectedKey.label} → ${shifted.label}`;
+    }
+  }
+
+  function setStudioTranspose(next) {
+    const clamped = Math.max(-6, Math.min(6, Math.round(next)));
+    if (clamped === semitones) return;
+    semitones = clamped;
+    pitchNode?.port.postMessage({ type: 'transpose', semitones });
+    renderStudioKey();
   }
 
   function effectiveGain(stem) {
@@ -283,6 +355,7 @@
   }
 
   function stopPlayback() {
+    playbackRequest++;
     if (playing && audioCtx) {
       offsetSec = Math.min(durationSec(), offsetSec + (audioCtx.currentTime - startedAtCtx));
     }
@@ -301,11 +374,24 @@
     return Math.min(durationSec(), offsetSec + (audioCtx.currentTime - startedAtCtx));
   }
 
-  function startFrom(sec) {
+  async function startFrom(sec) {
     if (!separated) return;
+    const request = ++playbackRequest;
     const ctx = ensureAudioCtx();
-    ctx.resume();
+    let dest;
+    try {
+      await ctx.resume();
+      dest = await ensurePitchNode(ctx);
+    } catch (error) {
+      if (request === playbackRequest) {
+        stopPlayback();
+        setStatus('เปิดระบบปรับคีย์ไม่ได้: ' + error.message, 'error');
+      }
+      return;
+    }
+    if (request !== playbackRequest) return;
     stopSources();
+    dest.port.postMessage({ type: 'reset' });
     const dur = durationSec();
     offsetSec = Math.max(0, Math.min(dur - 0.01, sec));
     startedAtCtx = ctx.currentTime;
@@ -319,7 +405,7 @@
       const gain = ctx.createGain();
       gain.gain.value = effectiveGain(stem);
       src.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(dest);
       src.start(0, offsetSec);
       sources.push(src);
       gainNodes.push(gain);
@@ -366,14 +452,20 @@
     abInfo.textContent = `A = ${loopA !== null ? fmtTimePrecise(loopA) : '—'} · B = ${loopB !== null ? fmtTimePrecise(loopB) : '—'}`;
   }
 
-  function loadSeparatedResult(filename, result) {
+  function loadSeparatedResult(filename, result, rawLeft, rawRight) {
     stopPlayback();
     const ctx = ensureAudioCtx();
     loopA = null;
     loopB = null;
     offsetSec = 0;
+    semitones = 0;
+    pitchNode?.port.postMessage({ type: 'transpose', semitones: 0 });
+    detectedKey = (rawLeft && globalThis.KaraokeKeyDetector)
+      ? globalThis.KaraokeKeyDetector.detectFromBuffer(rawLeft, rawRight, result.sampleRate || 44100)
+      : null;
     separated = {
       ...result,
+      filename,
       stems: result.stems.map((s) => {
         const buffer = ctx.createBuffer(2, result.length, result.sampleRate);
         buffer.copyToChannel(s.left, 0);
@@ -389,6 +481,7 @@
     };
     songTitle.textContent = filename.replace(/\.[^.]+$/, '');
     playerCard.hidden = false;
+    renderStudioKey();
     renderStems();
     updateAbInfo();
     updateTimeUi();
@@ -509,11 +602,15 @@
     return new Blob([buf], { type: 'audio/wav' });
   }
 
+  studioTransposeDown?.addEventListener('click', () => setStudioTranspose(semitones - 1));
+  studioTransposeUp?.addEventListener('click', () => setStudioTranspose(semitones + 1));
+  studioTransposeVal?.addEventListener('click', () => setStudioTranspose(0));
+
   exportWav.addEventListener('click', () => {
     if (!separated) return;
     const n = separated.length;
-    const mixL = new Float32Array(n);
-    const mixR = new Float32Array(n);
+    let mixL = new Float32Array(n);
+    let mixR = new Float32Array(n);
     for (const s of separated.stems) {
       const g = effectiveGain(s);
       if (g <= 0) continue;
@@ -522,11 +619,17 @@
         mixR[i] += s.right[i] * g;
       }
     }
+    if (semitones !== 0 && globalThis.KaraokePitchShifter) {
+      const shifted = globalThis.KaraokePitchShifter.processBuffer(mixL, mixR, semitones);
+      mixL = shifted.left;
+      mixR = shifted.right;
+    }
     const blob = encodeWavStereo(mixL, mixR, separated.sampleRate);
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = (selectedFile?.name?.replace(/\.[^.]+$/, '') || 'karaoke-mix') + '-mix.wav';
+    const keyTag = semitones !== 0 ? `-${semitones > 0 ? 'plus' : 'minus'}${Math.abs(semitones)}st` : '';
+    a.download = (separated.filename.replace(/\.[^.]+$/, '') || 'karaoke-mix') + `${keyTag}-mix.wav`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 10000);
   });
