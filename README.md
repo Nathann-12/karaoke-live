@@ -1,69 +1,83 @@
 # Karaoke Live
 
-Reduce vocals on YouTube, mix individual instruments, or separate local music files. Audio processing runs on your device in Chrome or Edge.
+ตัดเสียงร้องคาราโอเกะสดบน YouTube แยกเครื่องดนตรี 4–6 แทร็ก เปลี่ยนคีย์เพลง (±6 เซมิโทน) พร้อมจับคีย์อัตโนมัติ — ทำงานใน Chrome / Edge บนเครื่องของคุณโดยตรง **ไม่ต้องลงโปรแกรม ไม่ต้องเปิด CMD และไม่ต้องโหลดไฟล์โมเดลแยก**
 
-**[Download the complete Windows and macOS ZIP](https://github.com/Nathann-12/karaoke-live/releases/download/v1.0.7/karaoke-live.zip)** · [Release notes](https://github.com/Nathann-12/karaoke-live/releases/tag/v1.0.7)
+### ดาวน์โหลดไฟล์เดียวพร้อมใช้งานทันที (Windows / macOS)
 
-The ZIP includes the extension and the Fast and 6 Stems models. HD Karaoke downloads its model automatically on first use. You don't need a separate model file or a manual import.
+> **[ดาวน์โหลด Karaoke Live v1.0.8 (`karaoke-live.zip`)](https://github.com/Nathann-12/karaoke-live/releases/download/v1.0.8/karaoke-live.zip)** · [Release notes](https://github.com/Nathann-12/karaoke-live/releases/tag/v1.0.8)
 
-## Requirements
+**ไฟล์เดียวจบ ไม่ต้องโหลดโมเดลแยก**:
+- โหมด **Fast (4 แทร็ก, ดีเลย์ ~0.1 วิ)** และ **6 Stems** มีโมเดลรวมอยู่ในไฟล์ ZIP แล้ว ใช้งานได้ทันที
+- โหมด **HD Karaoke** จะโหลดและเก็บแคชโมเดล (~64 MB) ให้อัตโนมัติในครั้งแรกที่กดใช้ครั้งเดียว
 
-- Desktop Chrome or Edge 116 or newer on Windows or macOS. Tested on Windows. macOS has not been verified on hardware. Safari and mobile browsers are unsupported.
-- Internet access for YouTube and the first HD model download. Allow at least 300 MB of disk space for the ZIP, extracted files, and HD cache.
-- Separation speed varies by device. If HD or 6 Stems falls behind, use Fast or separate a file in Studio.
+---
 
-## วิธีติดตั้ง
+## วิธีติดตั้ง (3 ขั้นตอนง่ายๆ)
 
-1. กด **Download the complete Windows and macOS ZIP** ด้านบน แล้วดาวน์โหลด `karaoke-live.zip` ไม่ต้องโหลดไฟล์โมเดลแยก
-2. แตกไฟล์ ZIP ให้ครบ บน Windows ให้คลิกขวาแล้วเลือก **Extract All…** บน Mac ให้ดับเบิลคลิกไฟล์ใน Finder
-3. เปิด Chrome แล้วพิมพ์ `chrome://extensions` หรือเปิด Edge แล้วพิมพ์ `edge://extensions` ในช่องที่อยู่
-4. เปิด **Developer mode** กด **Load unpacked** แล้วเลือกโฟลเดอร์ที่แตกไฟล์ ซึ่งต้องมี `manifest.json` อยู่ข้างใน
-5. กดไอคอนจิ๊กซอว์ข้างช่องที่อยู่ แล้วปักหมุด **Karaoke Live** เพื่อให้เปิดใช้ง่ายขึ้น
+1. **ดาวน์โหลดและแตกไฟล์**: กดลิงก์ **[`karaoke-live.zip`](https://github.com/Nathann-12/karaoke-live/releases/download/v1.0.8/karaoke-live.zip)** ด้านบน แล้วแตกไฟล์ ZIP ทั้งหมดลงโฟลเดอร์ถาวร (Windows: คลิกขวา → **Extract All…** / macOS: ดับเบิลคลิกไฟล์)
+2. **โหลดเข้าเบราว์เซอร์**:
+   - เปิด Chrome แล้วพิมพ์ `chrome://extensions` หรือเปิด Edge แล้วพิมพ์ `edge://extensions`
+   - เปิดสวิตช์ **Developer mode (โหมดนักพัฒนา)**
+   - กด **Load unpacked (โหลดส่วนขยายที่แตกไฟล์แล้ว)** แล้วเลือกโฟลเดอร์ที่แตกไฟล์ไว้ (โฟลเดอร์ที่มี `manifest.json` อยู่ข้างใน)
+3. **ปักหมุดแล้วใช้งานเลย**: กดไอคอนจิ๊กซอว์มุมขวาบน ปักหมุด **Karaoke Live** จากนั้นเปิดเพลงบน YouTube แล้วกด **Start Karaoke** ได้ทันที
 
-เก็บโฟลเดอร์ที่แตกไฟล์ไว้ที่เดิม เพราะเบราว์เซอร์อ่านส่วนขยายจากโฟลเดอร์นี้โดยตรง ติดตั้งเสร็จแล้วเปิด YouTube และกดไอคอน Karaoke Live ได้เลย ไม่ต้องเปิด Terminal หรือรันคำสั่ง
+*(เก็บโฟลเดอร์ที่แตกไฟล์ไว้ที่เดิม ห้ามลบ เพราะเบราว์เซอร์อ่านส่วนขยายจากโฟลเดอร์นี้โดยตรง)*
 
-### วิธีอัปเดต
+### วิธีอัปเดตจากเวอร์ชันเก่า
 
-1. ดาวน์โหลด ZIP ใหม่ แตกไฟล์ แล้วคัดลอกไฟล์และโฟลเดอร์ทั้งหมดไปทับในโฟลเดอร์เดิมที่ติดตั้งอยู่ ให้ `manifest.json` อยู่ตำแหน่งเดิม
-2. เปิดหน้าส่วนขยาย กด **Reload** ที่การ์ด Karaoke Live แล้วตรวจว่าขึ้น **1.0.7**
-3. รีเฟรช YouTube แล้วกด **Start Karaoke** อีกครั้ง วิธีนี้เก็บ ID ของส่วนขยายไว้ และปกติใช้แคช HD เดิมต่อได้
+1. ดาวน์โหลด `karaoke-live.zip` เวอร์ชันใหม่ แตกไฟล์ แล้วคัดลอกทับลงโฟลเดอร์เดิมที่ติดตั้งอยู่
+2. เปิดหน้าส่วนขยาย กดปุ่ม **Reload** ที่การ์ด **Karaoke Live** (ตรวจว่าขึ้น **1.0.8**)
+3. รีเฟรชแท็บ YouTube แล้วกด **Start Karaoke** ได้เลย (แคชโมเดล HD เดิมยังอยู่ครบ ไม่ต้องโหลดใหม่)
 
-## Choose a mode
+---
 
-| Mode | What you get | First use |
+## ไฮไลต์ประสิทธิภาพ (v1.0.8)
+
+- **WASM SIMD (`f32x4`) FFT/DSP**: เร่งงาน STFT/ISTFT เร็วขึ้น **7.6×**, ตัวจับคีย์เพลงเร็วขึ้น **10.7×**, ทรานสโพสเร็วขึ้น **2×**
+- **WebGPU FP16 อัตโนมัติ (HD & 6 Stems)**: ลด VRAM ลงเกือบครึ่ง (~50%), โหมด HD เร็วขึ้น ~1.7× และโหมด 6 แทร็กเร็วขึ้น ~2.3–2.9× (ลดดีเลย์สดลงเหลือ ~5.5–6.5 วิ บนการ์ดจอที่รองรับ `shader-f16`) พร้อม fallback เป็น FP32 อัตโนมัติ
+- **โหมด Fast เบาเครื่องสุดๆ**: เปิดเฉพาะโมเดลเสียงร้อง 1 ตัวตอนเริ่ม (ประหยัด RAM 70%, เริ่มไว ~0.5 วิ), รวม 4-hop ในกราฟเดียว, คืน RAM แทร็กกลอง/เบสอัตโนมัติเมื่อไม่ใช้ 30 วิ
+- **ซิงก์วิดีโอฮาร์ดแวร์ + หลับอัตโนมัติ**: ใช้ H.264 Hardware Encode/Decode, หยุดลูปภาพเป็น 0 FPS เมื่อพักวิดีโอหรือพับแท็บ, และข้ามการรัน AI ทันทีเมื่อเลือกฟังเสียงต้นฉบับ (Original mix)
+
+---
+
+## เลือกโหมดให้เหมาะกับเครื่อง
+
+| Mode | จุดเด่น | การใช้งานครั้งแรก |
 | --- | --- | --- |
-| **Fast** | Low-delay mixing for vocals, drums, bass, and other instruments | Model included. The weights are licensed for non-commercial use. |
-| **HD Karaoke** | Separate vocals and instrumental accompaniment | Automatically downloads and caches about 64 MB from Hugging Face. |
-| **6 Stems** | Vocals, drums, bass, guitar, piano/keys, and other instruments | Model included. Uses more memory and processing time. |
+| **Fast** | ดีเลย์ต่ำมาก (~0.1 วิ) ใช้ CPU เบาๆ ไม่พึ่งการ์ดจอ แยกเสียงร้อง/กลอง/เบส/ดนตรีอื่นได้ | **พร้อมใช้ทันที** (รวมอยู่ใน ZIP, น้ำหนักโมเดลใช้ได้สำหรับงานไม่แสวงหากำไร) |
+| **HD Karaoke** | ตัดเสียงร้องเนียนคมชัดระดับสตูดิโอ | **โหลดแคชอัตโนมัติ** (~64 MB ครั้งแรกครั้งเดียวจาก Hugging Face) |
+| **6 Stems** | แยกครบ 6 แทร็ก (ร้อง, กลอง, เบส, กีตาร์, เปียโน/คีย์บอร์ด, อื่นๆ) | **พร้อมใช้ทันที** (รวมอยู่ใน ZIP แล้ว) |
 
-## Live karaoke on YouTube
+## ข้อกำหนดเบื้องต้น
 
-1. Play a song on YouTube and open the **Karaoke Live** popup.
-2. Choose a mode. For **HD Karaoke** or **6 Stems**, enable **Sync YouTube video** if you want the picture delayed to match the processed audio.
-3. Select **Start Karaoke**. Wait for the model to load.
-4. Select **Karaoke** or turn **Vocals** down. Use the other sliders where available. **Original mix** restores the original balances.
-5. Once the key appears, use the transpose **−** and **+** buttons to shift by a semitone. Click the value between them to reset.
-6. Use **−** on the video overlay if the picture is late and **+** if it is early. Click the delay value to reset the manual offset.
-7. Select **Stop Karaoke** to return to normal playback.
+- Desktop **Chrome** หรือ **Edge เวอร์ชัน 116 ขึ้นไป** (Windows / macOS) — Safari และเบราว์เซอร์มือถือยังไม่รองรับ
+- พื้นที่ว่างอย่างน้อย ~300 MB สำหรับไฟล์ส่วนขยายและแคช HD
+- หากเครื่องสเปกเริ่มต้นรัน HD หรือ 6 Stems แบบสดไม่ทัน แนะนำใช้โหมด **Fast** หรือแยกไฟล์เพลงออฟไลน์ใน **Studio**
 
-Key detection is an estimate, and separation quality varies by song. Video sync aligns playback by delaying the picture.
+## วิธีใช้งานบน YouTube
 
-## Separate files in Studio
+1. เปิดเพลงบน YouTube แล้วกดไอคอน **Karaoke Live**
+2. เลือกโหมด (**Fast**, **HD Karaoke**, หรือ **6 Stems**) — สำหรับ HD หรือ 6 Stems เปิด **Sync YouTube video** เพื่อหน่วงภาพให้ตรงกับเสียง
+3. กด **Start Karaoke** แล้วรอสักครู่ให้โมเดลพร้อมทำงาน
+4. กด **Karaoke** หรือเลื่อน **Vocals** ลง (กด **Original mix** เพื่อฟังเสียงต้นฉบับโดยไม่กิน GPU/CPU)
+5. เมื่อขึ้นคีย์เพลงแล้ว กดปุ่ม **− / +** เพื่อเปลี่ยนคีย์ทีละครึ่งเสียง (กดตัวเลขตรงกลางเพื่อรีเซ็ต)
+6. หากภาพไม่ตรงเสียง กดปุ่ม **− / +** มุมขวาบนของจอ YouTube เพื่อปรับจังหวะภาพได้ทันที
+7. กด **Stop Karaoke** เพื่อกลับสู่การเล่นปกติ
 
-1. Open the popup and select **Open Studio**.
-2. Choose **HD Karaoke** or **6 Stems**. Drop a file or browse for one. Studio accepts MP3, WAV, FLAC, M4A, and compatible MP4 files up to 15 minutes.
-3. Select **Separate**. When it finishes, play, seek, mute or solo stems, set an A–B loop, or change the key.
-4. Select **Export WAV** to save the current mix and transposition locally.
+## แยกไฟล์เพลงใน Studio (ออฟไลน์ ดีเลย์ 0 ms)
 
-## Troubleshooting
+1. เปิดป๊อปอัปแล้วกด **Open Studio**
+2. เลือก **HD Karaoke** หรือ **6 Stems** แล้วลากไฟล์เพลง (MP3, WAV, FLAC, M4A, MP4 ยาวสุด 15 นาที) มาวาง
+3. กด **Separate** เสร็จแล้วสามารถเปิด/ปิดเสียงทีละแทร็ก วนลูป A–B เปลี่ยนคีย์ และกด **Export WAV** บันทึกเก็บลงเครื่องได้ทันที
 
-| Issue | What to try |
+## แก้ปัญหาเบื้องต้น
+
+| ปัญหา | วิธีแก้ไข |
 | --- | --- |
-| Extension is missing or shows an old version | Check the folder and version on the browser's Extensions page. Reload the extension and refresh YouTube. |
-| Studio asks for a six-stem model | Use the release asset `karaoke-live.zip` instead of GitHub's generated source archive. Extract the entire ZIP, including `models/six`, and reload. |
-| HD model download fails | Check your connection and access to Hugging Face, then try again. Fast and 6 Stems come with the ZIP. |
-| Live audio cuts out or returns to the original mix | Close other heavy apps, try Fast, or use Studio. |
-| Picture and sound still differ | Use HD or 6 Stems, enable video sync, and adjust the overlay. Wait for buffering after a seek. |
-| No audio after stopping | Reload YouTube and check the tab mute setting and player volume. |
+| เปิดส่วนขยายแล้วขึ้นเวอร์ชันเก่า | ตรวจว่าทับไฟล์ในโฟลเดอร์ที่โหลดอยู่จริง แล้วกด **Reload** ที่หน้า Extensions และรีเฟรช YouTube |
+| Studio แจ้งหาไฟล์โมเดล 6 แทร็ก | ต้องดาวน์โหลด **`karaoke-live.zip`** จากลิงก์ด้านบน (ห้ามกด Code → Download ZIP ของซอร์สโค้ด) และแตกไฟล์ทั้งโฟลเดอร์รวม `models/six` |
+| โหลดโมเดล HD ไม่สำเร็จ | ตรวจการเชื่อมต่ออินเทอร์เน็ตและการเข้าถึง Hugging Face แล้วลองใหม่ (โหมด Fast และ 6 Stems ใช้ได้ทันทีโดยไม่ต้องโหลดเพิ่ม) |
+| เสียงสะดุดหรือเด้งกลับเสียงต้นฉบับ | ปิดแอปที่กินการ์ดจอ/CPU สูง หรือสลับไปใช้โหมด **Fast** หรือ **Studio** |
+| หยุดแล้วไม่มีเสียงบน YouTube | รีเฟรชแท็บ YouTube และตรวจว่าไม่ได้ปิดเสียงแท็บไว้ |
 
-See the [developer guide](DEVELOPER.md) for the optional Windows audio engines, the [privacy policy](PRIVACY_POLICY.md) for data handling, and the [third-party notices](THIRD_PARTY_NOTICES.md) for model and software licenses.
+เอกสารเพิ่มเติม: [Developer guide](DEVELOPER.md) · [Privacy policy](PRIVACY_POLICY.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)

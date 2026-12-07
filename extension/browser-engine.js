@@ -100,8 +100,9 @@
     }
 
     // stereoPlanar: Float32Array of length 2 * MODEL_SAMPLES ([L..., R...])
+    // Optional [startSample, endSample) skips inverse STFT outside the kept output slice!
     // returns Float32Array of shape [6, 2, MODEL_SAMPLES] ordered as [drums, bass, vocals, other, guitar, piano]
-    async separateSixWindow(stereoPlanar) {
+    async separateSixWindow(stereoPlanar, startSample = 0, endSample = this.dsp.MODEL_SAMPLES) {
       const L = this.dsp.MODEL_SAMPLES;
       let peak = 0;
       for (let i = 0; i < stereoPlanar.length; i++) {
@@ -117,16 +118,22 @@
       const res = await this.session.run(feeds);
       const specOut = res.spec_out.data;
       const waveOut = res.wave_out.data;
-      const stemsF = this.spec.inverse(specOut); // [6, 2, L]
-      const ordered = new Float32Array(6 * 2 * L);
+      const sStart = Math.max(0, Math.min(L, startSample | 0));
+      const sEnd = Math.max(sStart, Math.min(L, endSample | 0));
+      const stemsF = this.spec.inverse(specOut, sStart, sEnd); // [6, 2, L] (exact inside [sStart, sEnd))
+      if (!this._sixOrdered) this._sixOrdered = new Float32Array(6 * 2 * L);
+      const ordered = this._sixOrdered;
       const stemStride = 2 * L;
       const order = this.dsp.STEM_ORDER;
       for (let dstStem = 0; dstStem < 6; dstStem++) {
         const srcStem = order[dstStem];
-        const dstOff = dstStem * stemStride;
-        const srcOff = srcStem * stemStride;
-        for (let i = 0; i < stemStride; i++) {
-          ordered[dstOff + i] = waveOut[srcOff + i] + stemsF[srcOff + i];
+        const dstL = dstStem * stemStride;
+        const srcL = srcStem * stemStride;
+        const dstR = dstL + L;
+        const srcR = srcL + L;
+        for (let i = sStart; i < sEnd; i++) {
+          ordered[dstL + i] = waveOut[srcL + i] + stemsF[srcL + i];
+          ordered[dstR + i] = waveOut[srcR + i] + stemsF[srcR + i];
         }
       }
       return ordered;
@@ -139,11 +146,140 @@
     }
   }
 
+  async function createWorkerBrowserSession(mode, bytes, options = {}) {
+    const dsp = root.KaraokeDSP;
+    const getUrl = (p) => (typeof chrome !== 'undefined' && chrome.runtime?.getURL) ? chrome.runtime.getURL(p) : './' + p;
+    const workerUrl = getUrl('ml-worker.js');
+    const ortBase = getUrl('vendor/ort/');
+    const modelBuf = options.modelBytes
+      ? bytes.slice().buffer
+      : ((bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength) ? bytes.buffer : bytes.slice().buffer);
+
+    return new Promise((resolve, reject) => {
+      const w = new Worker(workerUrl, { type: 'module' });
+      let nextId = 1;
+      let initialized = false;
+      let closed = false;
+      const pending = new Map();
+
+      function failAll(err) {
+        for (const { rej } of pending.values()) rej(err);
+        pending.clear();
+      }
+
+      const proxy = {
+        mode,
+        dsp,
+        backend: 'wasm',
+        warmMs: 0,
+        delayMs: mode === 'six' ? 14000 : 2500,
+        deadlineMs: mode === 'six' ? 5851 : 1196,
+        leftPackets: mode === 'six' ? SIX_EDGE_PACKETS : HD_EDGE_PACKETS,
+        stepPackets: mode === 'six' ? SIX_STEP_PACKETS : HD_STEP_PACKETS,
+        leftPadStart: mode === 'six',
+        separateHdWindow(left, right) {
+          if (closed) return Promise.reject(new Error('closed'));
+          return new Promise((res, rej) => {
+            const id = nextId++;
+            pending.set(id, { res, rej, kind: 'hd' });
+            const lBuf = left.slice().buffer;
+            const rBuf = right.slice().buffer;
+            w.postMessage({ type: 'hd', id, left: lBuf, right: rBuf }, [lBuf, rBuf]);
+          });
+        },
+        separateSixWindow(stereoPlanar, startSample = 0, endSample = dsp.MODEL_SAMPLES) {
+          if (closed) return Promise.reject(new Error('closed'));
+          return new Promise((res, rej) => {
+            const id = nextId++;
+            pending.set(id, { res, rej, kind: 'six' });
+            const pBuf = stereoPlanar.slice().buffer;
+            w.postMessage({ type: 'six', id, planar: pBuf, startSample, endSample }, [pBuf]);
+          });
+        },
+        async close() {
+          if (closed) return;
+          closed = true;
+          failAll(new Error('closed'));
+          try {
+            await new Promise((done) => {
+              const timer = setTimeout(done, 400);
+              const id = nextId++;
+              const prev = w.onmessage;
+              w.onmessage = (ev) => {
+                if (ev.data?.type === 'closed' && ev.data?.id === id) { clearTimeout(timer); done(); }
+                else prev?.(ev);
+              };
+              w.postMessage({ type: 'close', id });
+            });
+          } catch {}
+          try { w.terminate(); } catch {}
+        },
+      };
+
+      w.onerror = (e) => {
+        const err = new Error(e?.message || 'ML worker failed');
+        closed = true;
+        try { w.terminate(); } catch {}
+        if (!initialized) reject(err);
+        else failAll(err);
+      };
+
+      w.onmessage = ({ data }) => {
+        if (data.type === 'status') {
+          options.onStatus?.(data.message);
+          return;
+        }
+        if (data.type === 'ready') {
+          initialized = true;
+          Object.assign(proxy, data.meta);
+          resolve(proxy);
+          return;
+        }
+        if (data.type === 'error' && !initialized) {
+          closed = true;
+          try { w.terminate(); } catch {}
+          reject(new Error(data.message || 'ML worker init failed'));
+          return;
+        }
+        const slot = pending.get(data.id);
+        if (!slot) return;
+        pending.delete(data.id);
+        if (data.type === 'error') {
+          slot.rej(new Error(data.message || 'ML worker error'));
+        } else if (slot.kind === 'hd') {
+          slot.res({
+            vocL: new Float32Array(data.vocL),
+            vocR: new Float32Array(data.vocR),
+            accL: new Float32Array(data.accL),
+            accR: new Float32Array(data.accR),
+          });
+        } else {
+          slot.res(new Float32Array(data.stems));
+        }
+      };
+
+      w.postMessage({
+        type: 'init',
+        mode,
+        ortBase,
+        modelBytes: modelBuf,
+        preferredBackend: options.preferredBackend || null,
+        liveOnly: !!options.liveOnly,
+      }, [modelBuf]);
+    });
+  }
+
   async function createBrowserSession(mode, options = {}) {
     const dsp = root.KaraokeDSP;
     if (!dsp) throw new Error('KaraokeDSP not loaded');
     const onStatus = options.onStatus;
     const bytes = options.modelBytes || await ensureModelBytes(mode, onStatus);
+
+    // Run HD and 6-stem DSP + WebGPU/WASM inference off the main thread whenever Web Workers are available.
+    if (typeof Worker !== 'undefined' && !options.inThread) {
+      return createWorkerBrowserSession(mode, bytes, options);
+    }
+
     const ort = await loadOrt();
 
     const tryOrder = options.preferredBackend
@@ -260,6 +396,18 @@
             expectedStart = null;
             continue;
           }
+          if (item.bypass) {
+            prevTail = null;
+            expectedStart = null;
+            onPerformance?.(0);
+            for (let i = 0; i < stepPackets; i++) {
+              if (closed || item.gen !== generation) break;
+              const buf = new ArrayBuffer(4 + stemCount * 2 * PACKET_FRAMES * 4);
+              new DataView(buf).setInt32(0, item.start + i * PACKET_FRAMES, true);
+              onStemPacket(buf, 0);
+            }
+            continue;
+          }
           const t0 = performance.now();
           if (mode === 'hd') {
             const { vocL, vocR } = await browserSession.separateHdWindow(item.left, item.right);
@@ -276,10 +424,15 @@
               // vocal stem = index 2 -> channels 4,5
               out.set(vocL.subarray(off, off + PACKET_FRAMES), 4 * PACKET_FRAMES);
               out.set(vocR.subarray(off, off + PACKET_FRAMES), 5 * PACKET_FRAMES);
-              onStemPacket(buf);
+              onStemPacket(buf, item.mask);
             }
           } else {
-            const stems = await browserSession.separateSixWindow(item.planar);
+            const L = browserSession.dsp.MODEL_SAMPLES;
+            const begin = leftPackets * PACKET_FRAMES;
+            const stepSamples = stepPackets * PACKET_FRAMES;
+            const xfadeSamples = SIX_XFADE_PACKETS * PACKET_FRAMES;
+            const sliceEnd = Math.min(L, begin + stepSamples + xfadeSamples);
+            const stems = await browserSession.separateSixWindow(item.planar, begin, sliceEnd);
             const ms = Math.round((performance.now() - t0) * 10) / 10;
             if (closed || item.gen !== generation) {
               prevTail = null;
@@ -287,10 +440,6 @@
               continue;
             }
             onPerformance?.(ms);
-            const L = browserSession.dsp.MODEL_SAMPLES;
-            const begin = leftPackets * PACKET_FRAMES;
-            const stepSamples = stepPackets * PACKET_FRAMES;
-            const xfadeSamples = SIX_XFADE_PACKETS * PACKET_FRAMES;
             const chunk = new Float32Array(12 * stepSamples);
             for (let ch = 0; ch < 12; ch++) {
               chunk.set(stems.subarray(ch * L + begin, ch * L + begin + stepSamples), ch * stepSamples);
@@ -323,7 +472,7 @@
               for (let ch = 0; ch < 12; ch++) {
                 out.set(chunk.subarray(ch * stepSamples + pOff, ch * stepSamples + pOff + PACKET_FRAMES), ch * PACKET_FRAMES);
               }
-              onStemPacket(buf);
+              onStemPacket(buf, item.mask);
             }
           }
         }
@@ -343,6 +492,7 @@
         if (closed) return false;
         const view = new DataView(packetBuffer);
         const frame = view.getInt32(0, true);
+        const mask = view.getUint32(4, true);
         const floats = new Float32Array(packetBuffer, 8);
         const left = floats.slice(0, PACKET_FRAMES);
         const right = floats.slice(PACKET_FRAMES, 2 * PACKET_FRAMES);
@@ -355,18 +505,23 @@
         if (blocks.length === 0) {
           if (leftPadStart && leftPackets > 0) {
             const z = new Float32Array(PACKET_FRAMES);
-            for (let i = 0; i < leftPackets; i++) blocks.push([z, z]);
+            for (let i = 0; i < leftPackets; i++) blocks.push([z, z, 0]);
             first = frame - leftPackets * PACKET_FRAMES;
           } else {
             first = frame;
           }
         }
-        blocks.push([left, right]);
+        blocks.push([left, right, mask]);
         expected = frame + PACKET_FRAMES;
         if (blocks.length < winPackets) return true;
 
         const start = first + leftPackets * PACKET_FRAMES;
-        if (mode === 'hd') {
+        let windowMask = 0;
+        for (let i = 0; i < winPackets; i++) windowMask |= blocks[i][2];
+        if (windowMask === 0) {
+          if (queue.length >= 2) queue.shift();
+          queue.push({ gen: generation, start, bypass: true, mask: 0 });
+        } else if (mode === 'hd') {
           const total = winPackets * PACKET_FRAMES;
           const wL = new Float32Array(total);
           const wR = new Float32Array(total);
@@ -375,7 +530,7 @@
             wR.set(blocks[i][1], i * PACKET_FRAMES);
           }
           if (queue.length >= 2) queue.shift();
-          queue.push({ gen: generation, start, left: wL, right: wR });
+          queue.push({ gen: generation, start, left: wL, right: wR, mask: windowMask });
         } else {
           const L = browserSession.dsp.MODEL_SAMPLES;
           const planar = new Float32Array(2 * L);
@@ -387,7 +542,7 @@
             planar.set(blocks[i][1].subarray(0, copy), L + pos);
           }
           if (queue.length >= 2) queue.shift();
-          queue.push({ gen: generation, start, planar });
+          queue.push({ gen: generation, start, planar, mask: windowMask });
         }
         blocks.splice(0, stepPackets);
         first += stepPackets * PACKET_FRAMES;
@@ -497,8 +652,8 @@
           planar[L + i] = right[s];
         }
       }
-      const stems = await browserSession.separateSixWindow(planar); // [6, 2, L]
       const copyLen = Math.min(step, totalSamples - outStart);
+      const stems = await browserSession.separateSixWindow(planar, edge, Math.min(L, edge + copyLen + fade)); // [6, 2, L]
       const chunk = new Float32Array(12 * copyLen);
       for (let ch = 0; ch < 12; ch++) {
         chunk.set(stems.subarray(ch * L + edge, ch * L + edge + copyLen), ch * copyLen);
@@ -619,9 +774,15 @@
     const ortBase = getUrl('vendor/ort/');
     const workerUrl = getUrl('fast-worker.js');
     const branchFiles = ['drums', 'bass', 'vocals'];
+    const idleBranchMs = Number.isFinite(callbacks.idleBranchMs) ? Math.max(0, callbacks.idleBranchMs) : 30000;
 
     let cb = { ...callbacks };
-    const branches = [];
+    const branches = new Set();
+    const workers = new Array(branchFiles.length);
+    const lastUsedAt = [0, 0, 0];
+    const failedBranches = new Set();
+    let loadingBranch = false;
+    let closed = false;
 
     function spawnBranch(name) {
       return new Promise((resolve, reject) => {
@@ -639,20 +800,21 @@
               w.postMessage({ type: 'run', id, reset: !!reset, audio: audioCopy.buffer }, [audioCopy.buffer]);
             });
           },
-          close() {
+          close(error = new Error('Worker closed before initialization')) {
             clearTimeout(initTimer);
-            reject(new Error('Worker closed before initialization'));
+            branches.delete(api);
+            reject(error);
             for (const { rej } of pending.values()) rej(new Error('closed'));
             pending.clear();
             try { w.terminate(); } catch {}
           },
         };
-        branches.push(api);
-        initTimer = setTimeout(() => reject(new Error(`Worker ${name} initialization timed out`)), 30000);
+        branches.add(api);
+        initTimer = setTimeout(() => api.close(new Error(`Worker ${name} initialization timed out`)), 30000);
         let initialized = false;
         w.onerror = (e) => {
           const err = new Error(e?.message || `Worker ${name} failed`);
-          if (!initialized) reject(err);
+          if (!initialized) api.close(err);
           else cb.onError?.(err);
         };
         w.onmessage = ({ data }) => {
@@ -669,19 +831,23 @@
             else slot.rej(new Error(data.message || 'worker error'));
           } else if (data.type === 'error') {
             const err = new Error(data.message || `Worker ${name} error`);
-            if (!initialized) reject(err);
+            if (!initialized) api.close(err);
             else cb.onError?.(err);
           }
         };
-        w.postMessage({ type: 'init', ortBase, modelUrl: getUrl(`models/fast/${name}.onnx`) });
+        try {
+          w.postMessage({ type: 'init', ortBase, modelUrl: getUrl(`models/fast/${name}.onnx`) });
+        } catch (error) {
+          api.close(error);
+        }
       });
     }
 
     cb.onStatus?.('Starting Fast mode…');
-    // Load all 3 small branch workers in parallel (~0.5–1.5s total)
-    let workers;
+    // The default karaoke mix needs only the vocal model.
     try {
-      workers = await Promise.all(branchFiles.map((n) => spawnBranch(n)));
+      workers[2] = await spawnBranch(branchFiles[2]);
+      lastUsedAt[2] = performance.now();
     } catch (error) {
       for (const branch of branches) branch.close();
       throw error;
@@ -689,10 +855,44 @@
     const cleanup = new FastKaraokeCleanup(dsp);
     const HOP = 128;
 
-    let previous = new Float32Array(2 * HOP);
+    function loadRequestedBranch(mask) {
+      if (loadingBranch) return;
+      const index = branchFiles.findIndex((_, i) => (mask & (1 << i)) && !workers[i] && !failedBranches.has(i));
+      if (index < 0) return;
+      loadingBranch = true;
+      const name = branchFiles[index];
+      cb.onStatus?.(`Preparing the ${name} stem…`);
+      spawnBranch(name).then(worker => {
+        if (closed) worker.close();
+        else {
+          workers[index] = worker;
+          lastUsedAt[index] = performance.now();
+          cb.onStatus?.(null);
+        }
+      }).catch(() => {
+        if (!closed) {
+          failedBranches.add(index);
+          cb.onStatus?.(`The ${name} stem could not start. Restart Fast mode to retry.`);
+        }
+      }).finally(() => { loadingBranch = false; });
+    }
+
+    function releaseIdleOptionalBranches(now, requestedMask) {
+      if (idleBranchMs <= 0) return;
+      // Keep vocals (index 2) warm; release idle optional drums/bass workers to reclaim ~45-90 MB RAM.
+      for (let i = 0; i < 2; i++) {
+        if (workers[i] && !(requestedMask & (1 << i)) && lastUsedAt[i] > 0 && (now - lastUsedAt[i]) >= idleBranchMs) {
+          const idleWorker = workers[i];
+          workers[i] = undefined;
+          lastUsedAt[i] = 0;
+          idleWorker.close();
+        }
+      }
+    }
+
+    const previous = new Float32Array(2 * HOP);
     let expectedFrame = null;
     let prevMask = 0;
-    let closed = false;
     let busy = false;
     const queue = [];
 
@@ -704,7 +904,7 @@
     }
 
     async function processOne(pkt) {
-      const { frame, mask, audio } = pkt;
+      const { frame, mask: requestedMask, audio } = pkt;
       const t0 = performance.now();
       let forceResetAll = false;
       if (expectedFrame === null || frame !== expectedFrame) {
@@ -713,12 +913,18 @@
       }
       const selected = [];
       const resets = [];
+      loadRequestedBranch(requestedMask);
+      releaseIdleOptionalBranches(t0, requestedMask);
+      let mask = 0;
       for (let i = 0; i < 3; i++) {
-        if (mask & (1 << i)) {
+        if (workers[i] && (requestedMask & (1 << i))) {
+          mask |= 1 << i;
+          lastUsedAt[i] = t0;
           selected.push(i);
           resets.push(forceResetAll || !(prevMask & (1 << i)));
         }
       }
+      const emittedMask = prevMask;
       prevMask = mask;
 
       // Build original = [previous(128), audio(0..383)] for L and R
@@ -727,10 +933,6 @@
       original.set(audio.subarray(0, PACKET_FRAMES - HOP), HOP);
       original.set(previous.subarray(HOP, 2 * HOP), PACKET_FRAMES);
       original.set(audio.subarray(PACKET_FRAMES, 2 * PACKET_FRAMES - HOP), PACKET_FRAMES + HOP);
-
-      const nextPrevious = new Float32Array(2 * HOP);
-      nextPrevious.set(audio.subarray(PACKET_FRAMES - HOP, PACKET_FRAMES), 0);
-      nextPrevious.set(audio.subarray(2 * PACKET_FRAMES - HOP, 2 * PACKET_FRAMES), HOP);
 
       const stemResults = selected.length
         ? await Promise.all(selected.map((idx, pos) => workers[idx].run(audio.slice(), resets[pos])))
@@ -749,7 +951,8 @@
         }
       }
 
-      previous = nextPrevious;
+      previous.set(audio.subarray(PACKET_FRAMES - HOP, PACKET_FRAMES), 0);
+      previous.set(audio.subarray(2 * PACKET_FRAMES - HOP, 2 * PACKET_FRAMES), HOP);
       expectedFrame = frame + PACKET_FRAMES;
       const delayed = cleanup.push(original, output, mask === 4);
 
@@ -757,7 +960,7 @@
       new DataView(outBuf).setInt32(0, frame - HOP - PACKET_FRAMES, true);
       new Float32Array(outBuf, 4).set(delayed);
       cb.onPerformance?.(performance.now() - t0);
-      cb.onStemPacket?.(outBuf);
+      cb.onStemPacket?.(outBuf, emittedMask);
     }
 
     async function drain() {
@@ -788,14 +991,14 @@
         const view = new DataView(arrayBuffer);
         const frame = view.getInt32(0, true);
         const mask = view.getUint32(4, true);
-        const audio = new Float32Array(arrayBuffer, 8).slice();
+        const audio = new Float32Array(arrayBuffer, 8);
         queue.push({ frame, mask, audio });
         drain();
       },
       async close() {
         closed = true;
         queue.length = 0;
-        for (const w of workers) w.close();
+        for (const branch of branches) branch.close();
       },
     };
   }

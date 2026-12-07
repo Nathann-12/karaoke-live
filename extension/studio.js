@@ -288,6 +288,7 @@
     if (pitchNode) return pitchNode;
     if (!pitchWorkletReady) {
       const getUrl = (p) => (typeof chrome !== 'undefined' && chrome.runtime?.getURL) ? chrome.runtime.getURL(p) : './' + p;
+      await ctx.audioWorklet.addModule(getUrl('dsp.js'));
       await ctx.audioWorklet.addModule(getUrl('pitch-shifter.js'));
       await ctx.audioWorklet.addModule(getUrl('pitch-worklet.js'));
       pitchWorkletReady = true;

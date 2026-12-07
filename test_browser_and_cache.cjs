@@ -4,6 +4,7 @@ const vm = require('node:vm');
 const assert = require('node:assert/strict');
 
 const dsp = require('./extension/dsp.js');
+const fp16 = require('./extension/onnx-fp16.js');
 const { TimelineCache, PACKET_FRAMES } = require('./extension/timeline-cache.js');
 
 // 1. Verify DSP roundtrips and verifyStemsOutput gate
@@ -124,6 +125,30 @@ const { TimelineCache, PACKET_FRAMES } = require('./extension/timeline-cache.js'
   }
   assert.equal(m.cacheMode, false, 'must exit cacheMode when cached range completes');
   assert.ok(m.posted.some((x) => x?.type === 'cache-exhausted'), 'must notify cache-exhausted');
+
+  // 4. Verify right-sized power-of-2 ring buffers (RAM savings) and 6-stem guitar/piano mask bits
+  const mFast = new Mixer({ processorOptions: { mode: 'standard', mix: [1, 1, 0, 1], delayFrames: 5120 } });
+  const mHd = new Mixer({ processorOptions: { mode: 'hd', mix: [1, 1, 0, 1] } });
+  const mSix = new Mixer({ processorOptions: { mode: 'six', mix: [1, 1, 1, 1, 0, 1] } });
+  assert.equal(mFast.ringFrames, 16384, 'Fast mode must use compact 16K ring buffer (~0.7 MB)');
+  assert.equal(mHd.ringFrames, 131072, 'HD mode must use compact 128K ring buffer (~5.8 MB)');
+  assert.equal(mSix.ringFrames, 1048576, 'Six-stem default delay must use 1M ring buffer');
+  for (let q = 0; q < 4; q++) {
+    const o = [new Float32Array(128), new Float32Array(128)];
+    mSix.process([[new Float32Array(128), new Float32Array(128)]], [o]);
+  }
+  const sixPkt = mSix.posted.find((x) => x instanceof ArrayBuffer);
+  assert.ok(sixPkt && (new DataView(sixPkt).getUint32(4, true) & 16) !== 0, 'Guitar mute must set mask bit 16');
 }
 
-console.log('Browser DSP, TimelineCache (0 ms rewind), and LiveMixer cache mode: OK');
+// 5. Verify IEEE-754 float32 -> float16 encoding edge cases
+{
+  assert.equal(fp16.float32ToFloat16(0), 0x0000);
+  assert.equal(fp16.float32ToFloat16(1.0), 0x3c00);
+  assert.equal(fp16.float32ToFloat16(-2.0), 0xc000);
+  assert.equal(fp16.float32ToFloat16(1e9), 0x7bff, 'Overflow must clamp cleanly to max finite FP16 (65504)');
+  assert.equal(fp16.float32ToFloat16(-1e9), 0xfbff, 'Negative overflow must clamp cleanly to -65504');
+  assert.equal(new dsp.RealFFT(2048).isSimd, true, 'RealFFT must activate WASM SIMD kernel on SIMD-capable runtimes');
+}
+
+console.log('Browser DSP, ONNX FP16, TimelineCache (0 ms rewind), and LiveMixer compact ring/cache mode: OK');

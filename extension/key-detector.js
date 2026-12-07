@@ -13,6 +13,8 @@
 })(typeof globalThis !== 'undefined' ? globalThis : self, function (root) {
   const FFT_SIZE = 8192;
   const HOP_SAMPLES = 4096; // ~92.9 ms at 44.1 kHz
+  const LOCKED_HOP_FACTOR = 4; // ~371.5 ms once key is locked (-75% steady-state FFT CPU)
+  const LOCKED_HOP_SAMPLES = HOP_SAMPLES * LOCKED_HOP_FACTOR;
   const HPCP_SIZE = 36;     // 3 bins per semitone
   const TWO_PI = 2 * Math.PI;
 
@@ -270,6 +272,8 @@
       this.mag = new Float32Array((FFT_SIZE >> 1) + 1);
       this.logMag = new Float32Array((FFT_SIZE >> 1) + 1);
       this.prefixMag = new Float32Array((FFT_SIZE >> 1) + 2);
+      this.frame36 = new Float32Array(HPCP_SIZE);
+      this.frameBass36 = new Float32Array(HPCP_SIZE);
 
       this.minBin = Math.max(3, Math.floor((52 * FFT_SIZE) / sampleRate));
       this.maxBin = Math.min((FFT_SIZE >> 1) - 3, Math.ceil((2800 * FFT_SIZE) / sampleRate));
@@ -324,17 +328,18 @@
 
     pushMono(samples, cleanBassMono = null) {
       const n = samples.length;
-      if (cleanBassMono) this.hasCleanBass = true;
+      this.hasCleanBass = !!cleanBassMono;
       let pos = this.writePos;
       for (let i = 0; i < n; i++) {
         this.ring[pos] = samples[i];
         if (cleanBassMono) this.bassRing[pos] = cleanBassMono[i];
         pos = (pos + 1) & (FFT_SIZE - 1);
         this.sinceHop++;
-        if (this.sinceHop >= HOP_SAMPLES) {
+        const hopTarget = (this.currentKey && this.validFrames >= 160) ? LOCKED_HOP_SAMPLES : HOP_SAMPLES;
+        if (this.sinceHop >= hopTarget) {
           this.sinceHop = 0;
           this.writePos = pos;
-          this._analyzeFrame();
+          this._analyzeFrame(hopTarget > HOP_SAMPLES);
         }
       }
       this.writePos = pos;
@@ -343,7 +348,7 @@
 
     // Feed planar [L(frames), R(frames)] harmonic audio and optional drum-free bass stem [L(frames), R(frames)]
     pushStereoPlanar(planar, frames = 512, cleanBassPlanar = null) {
-      if (cleanBassPlanar) this.hasCleanBass = true;
+      this.hasCleanBass = !!cleanBassPlanar;
       let pos = this.writePos;
       for (let i = 0; i < frames; i++) {
         this.ring[pos] = 0.5 * (planar[i] + planar[frames + i]);
@@ -352,10 +357,11 @@
         }
         pos = (pos + 1) & (FFT_SIZE - 1);
         this.sinceHop++;
-        if (this.sinceHop >= HOP_SAMPLES) {
+        const hopTarget = (this.currentKey && this.validFrames >= 160) ? LOCKED_HOP_SAMPLES : HOP_SAMPLES;
+        if (this.sinceHop >= hopTarget) {
           this.sinceHop = 0;
           this.writePos = pos;
-          this._analyzeFrame();
+          this._analyzeFrame(hopTarget > HOP_SAMPLES);
         }
       }
       this.writePos = pos;
@@ -450,12 +456,14 @@
       }
     }
 
-    _analyzeFrame() {
+    _analyzeFrame(decimated = false) {
       const res = this._extractPeaksFromRing(this.ring, this.maxBin, 2.0, false);
       if (!res || res.peaks.length < 3) return;
 
-      const frame36 = new Float32Array(HPCP_SIZE);
-      const frameBass36 = new Float32Array(HPCP_SIZE);
+      const frame36 = this.frame36;
+      const frameBass36 = this.frameBass36;
+      frame36.fill(0);
+      frameBass36.fill(0);
 
       // Track peaks into 36-bin HPCP + auto tuning estimator
       for (let i = 0; i < res.peaks.length; i++) {
@@ -508,11 +516,12 @@
       const invBNorm = bNormSq > 1e-9 ? (1.0 / Math.sqrt(bNormSq)) : 0;
 
       // Accumulate into BOTH cumulative song-level memory AND rolling ~14s modulation window
-      const recentDecay = 0.993;
+      const hopWeight = decimated ? LOCKED_HOP_FACTOR : 1;
+      const recentDecay = decimated ? 0.9723 : 0.993; // 0.993^4 preserves ~14s time constant when decimated
       const isOpening = this.validFrames < 18; // first ~1.7s of harmonic music
       for (let i = 0; i < HPCP_SIZE; i++) {
-        const v = frame36[i] * invNorm;
-        const bv = frameBass36[i] * invBNorm;
+        const v = frame36[i] * invNorm * hopWeight;
+        const bv = frameBass36[i] * invBNorm * hopWeight;
         this.songHpcp36[i] += v;
         this.songBass36[i] += bv;
         if (isOpening) this.openingBass36[i] += bv;
@@ -533,9 +542,10 @@
           else if (curBass12[pc] > secondVal) { secondVal = curBass12[pc]; }
         }
         if (bestPc >= 0 && bestVal > secondVal * 1.35) {
+          const minStreak = decimated ? 1 : 3;
           if (bestPc === this.candBassPc) {
             this.candBassStreak++;
-            if (this.candBassStreak === 3 && bestPc !== this.lastBassPc) {
+            if (this.candBassStreak === minStreak && bestPc !== this.lastBassPc) {
               if (this.lastBassPc >= 0) {
                 this.bassTransitions[this.lastBassPc * 12 + bestPc] += 1;
               }
@@ -544,11 +554,17 @@
           } else {
             this.candBassPc = bestPc;
             this.candBassStreak = 1;
+            if (minStreak === 1 && bestPc !== this.lastBassPc) {
+              if (this.lastBassPc >= 0) {
+                this.bassTransitions[this.lastBassPc * 12 + bestPc] += 1;
+              }
+              this.lastBassPc = bestPc;
+            }
           }
         }
       }
 
-      this.validFrames++;
+      this.validFrames += hopWeight;
 
       // Wait ~2.8–3.5 seconds of true harmonic music before showing initial key (prevents 1-chord guesses!)
       if (this.validFrames < 30) return;
@@ -609,7 +625,7 @@
             const rCur = rScored.all.find((c) => c.tonic === this.currentKey.tonic && c.mode === this.currentKey.mode);
             if (rId !== curId && rBest.corr >= 0.65 && (rBest.score - (rCur?.score ?? 0)) >= 0.14) {
               if (this.modPendingId === rId) {
-                this.modPendingCount++;
+                this.modPendingCount += hopWeight;
                 // Require ~7.5 seconds of continuous strong modulation evidence
                 if (this.modPendingCount >= 75) {
                   this.currentKey = makeResult(rBest, rBest.corr, true, false);
@@ -621,7 +637,7 @@
                 }
               } else {
                 this.modPendingId = rId;
-                this.modPendingCount = 1;
+                this.modPendingCount = hopWeight;
               }
             } else {
               this.modPendingId = null;
@@ -638,7 +654,7 @@
       const neededCount = this.validFrames < 90 ? 6 : 12;
       if (margin >= 0.035) {
         if (this.pendingId === bestId) {
-          this.pendingCount++;
+          this.pendingCount += hopWeight;
           if (this.pendingCount >= neededCount) {
             this.currentKey = makeResult(best, corr, isLocked, isRelativeTie);
             this.pendingId = null;
@@ -646,7 +662,7 @@
           }
         } else {
           this.pendingId = bestId;
-          this.pendingCount = 1;
+          this.pendingCount = hopWeight;
         }
       } else {
         this.pendingId = null;

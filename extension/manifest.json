@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Karaoke Live — AI Vocal & Stem Mixer",
   "short_name": "Karaoke Live",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "minimum_chrome_version": "116",
   "description": "Reduce vocals on YouTube, mix six stems, or separate audio files in Studio. Audio processing runs on your device.",
   "icons": {

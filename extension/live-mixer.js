@@ -1,5 +1,6 @@
 const packetFrames = 512;
-const ringFrames = 1048576;
+const packetMask = packetFrames - 1;
+const maxRingFrames = 1048576;
 const headerBytes = 4;
 const inputHeaderBytes = 8;
 
@@ -11,13 +12,18 @@ class LiveMixer extends AudioWorkletProcessor {
     this.stemCount = processorOptions.mode === "six" ? 6 : 4;
     const defaultDelay = processorOptions.mode === "six" ? 617400 : processorOptions.mode === "hd" ? 110250 : 3840;
     const requestedDelay = Number(processorOptions.delayFrames);
-    this.delayFrames = Number.isFinite(requestedDelay) && requestedDelay >= 3840 && requestedDelay < ringFrames - packetFrames
+    this.delayFrames = Number.isFinite(requestedDelay) && requestedDelay >= 3840 && requestedDelay < maxRingFrames - packetFrames
       ? Math.round(requestedDelay)
       : defaultDelay;
+    // Right-size power-of-2 ring buffer per mode (Fast: 16K = 0.7 MB vs 46 MB; HD: 256K = 11.5 MB vs 46 MB)
+    let ring = 16384;
+    while (ring < this.delayFrames + 4096 && ring < maxRingFrames) ring <<= 1;
+    this.ringFrames = ring;
+    this.ringMask = ring - 1;
     this.pending = this.makePacket();
-    this.dry = [new Float32Array(ringFrames), new Float32Array(ringFrames)];
-    this.stems = Array.from({ length: this.stemCount * 2 }, () => new Float32Array(ringFrames));
-    this.timestamps = new Int32Array(ringFrames).fill(-1);
+    this.dry = [new Float32Array(ring), new Float32Array(ring)];
+    this.stems = Array.from({ length: this.stemCount * 2 }, () => new Float32Array(ring));
+    this.timestamps = new Int32Array(ring).fill(-1);
     this.mix = processorOptions.mix;
     this.gains = this.mix.slice();
     this.blend = 0;
@@ -141,11 +147,13 @@ class LiveMixer extends AudioWorkletProcessor {
     const start = new DataView(bytes).getInt32(0, true);
     const stems = new Float32Array(bytes, headerBytes);
     const earliest = Math.max(this.minDepartureFrame, this.frame - this.delayFrames);
+    const ringMask = this.ringMask;
+    const chCount = this.stems.length;
     for (let sample = 0; sample < packetFrames; sample++) {
       const frame = start + sample;
       if (frame < earliest || frame >= this.frame) continue;
-      const slot = frame % ringFrames;
-      for (let channel = 0; channel < this.stems.length; channel++) {
+      const slot = frame & ringMask;
+      for (let channel = 0; channel < chCount; channel++) {
         this.stems[channel][slot] = stems[channel * packetFrames + sample];
       }
       this.timestamps[slot] = frame;
@@ -216,61 +224,84 @@ class LiveMixer extends AudioWorkletProcessor {
     }
 
     let missed = false;
+    const ringMask = this.ringMask;
+    const dry0 = this.dry[0], dry1 = this.dry[1];
+    const stems = this.stems;
+    const timestamps = this.timestamps;
+    const gains = this.gains;
+    const mix = this.mix;
+    const stemCount = this.stemCount;
+    const out0 = output[0], out1 = output[1];
     for (let sample = 0; sample < left.length; sample++) {
-      const inputSlot = this.frame % ringFrames;
-      this.dry[0][inputSlot] = left[sample];
-      this.dry[1][inputSlot] = right[sample];
-      const packetSlot = this.frame % packetFrames;
-      this.pending.audio[packetSlot] = left[sample];
-      this.pending.audio[packetFrames + packetSlot] = right[sample];
+      const inputSlot = this.frame & ringMask;
+      const inL = left[sample];
+      const inR = right[sample];
+      dry0[inputSlot] = inL;
+      dry1[inputSlot] = inR;
+      const packetSlot = this.frame & packetMask;
+      this.pending.audio[packetSlot] = inL;
+      this.pending.audio[packetFrames + packetSlot] = inR;
 
       this.pauseGain = Math.min(1, this.pauseGain + 0.0025);
       const departure = this.frame - this.delayFrames;
       if (departure >= this.minDepartureFrame) {
-        const slot = departure % ringFrames;
-        const hasStems = this.timestamps[slot] === departure;
+        const slot = departure & ringMask;
+        const hasStems = timestamps[slot] === departure;
         if (hasStems && !this.playing) {
           this.playing = true;
           this.port.postMessage({ type: "playing" });
         }
         if (!hasStems && this.playing) missed = true;
-        this.blend += ((hasStems ? 1 : 0) - this.blend) * 0.015;
+        const blend = this.blend + ((hasStems ? 1 : 0) - this.blend) * 0.015;
+        this.blend = blend;
         let correctionLeft = 0;
         let correctionRight = 0;
-        for (let stem = 0; stem < this.stemCount; stem++) {
-          this.gains[stem] += (this.mix[stem] - this.gains[stem]) * 0.005;
-          if (hasStems) {
-            const change = (this.gains[stem] - 1) * this.blend;
-            correctionLeft += change * this.stems[stem * 2][slot];
-            correctionRight += change * this.stems[stem * 2 + 1][slot];
+        for (let stem = 0; stem < stemCount; stem++) {
+          const target = mix[stem];
+          let g = gains[stem];
+          if (g !== target) {
+            g += (target - g) * 0.005;
+            if (Math.abs(target - g) < 1e-6) g = target;
+            gains[stem] = g;
+          }
+          if (hasStems && g !== 1) {
+            const change = (g - 1) * blend;
+            correctionLeft += change * stems[stem * 2][slot];
+            correctionRight += change * stems[stem * 2 + 1][slot];
           }
         }
         this.correctionLeft = hasStems ? correctionLeft : this.correctionLeft * 0.96;
         this.correctionRight = hasStems ? correctionRight : this.correctionRight * 0.96;
-        const mixLeft = Math.max(-1, Math.min(1, this.dry[0][slot] + this.correctionLeft));
-        const mixRight = Math.max(-1, Math.min(1, this.dry[1][slot] + this.correctionRight));
+        const dL = dry0[slot], dR = dry1[slot];
+        const mixLeft = Math.max(-1, Math.min(1, dL + this.correctionLeft));
+        const mixRight = Math.max(-1, Math.min(1, dR + this.correctionRight));
         this.lastOutLeft = mixLeft;
         this.lastOutRight = mixRight;
-        output[0][sample] = mixLeft * this.pauseGain;
-        output[1][sample] = mixRight * this.pauseGain;
+        const oL = mixLeft * this.pauseGain;
+        const oR = mixRight * this.pauseGain;
+        out0[sample] = oL;
+        out1[sample] = oR;
         this.stats.frames++;
-        this.stats.processed += Number(hasStems);
-        this.stats.inputPower += this.dry[0][slot] ** 2 + this.dry[1][slot] ** 2;
-        this.stats.outputPower += output[0][sample] ** 2 + output[1][sample] ** 2;
-        this.stats.change += this.correctionLeft ** 2 + this.correctionRight ** 2;
+        if (hasStems) this.stats.processed++;
+        this.stats.inputPower += dL * dL + dR * dR;
+        this.stats.outputPower += oL * oL + oR * oR;
+        this.stats.change += this.correctionLeft * this.correctionLeft + this.correctionRight * this.correctionRight;
       } else {
         this.lastOutLeft = 0;
         this.lastOutRight = 0;
-        output[0][sample] = 0;
-        output[1][sample] = 0;
+        out0[sample] = 0;
+        out1[sample] = 0;
       }
       this.frame++;
       if (packetSlot + 1 === packetFrames) {
-        const [drums, bass, vocals, other] = this.gains;
-        const mask = other < 0.999 || this.mix[3] < 1 ? 7 :
-          ((drums < 0.999 || this.mix[0] < 1) ? 1 : 0) |
-          ((bass < 0.999 || this.mix[1] < 1) ? 2 : 0) |
-          ((vocals < 0.999 || this.mix[2] < 1) ? 4 : 0);
+        const [drums, bass, vocals, other] = gains;
+        const extraSix = stemCount > 4
+          ? (((gains[4] < 0.999 || mix[4] < 1) ? 16 : 0) | ((gains[5] < 0.999 || mix[5] < 1) ? 32 : 0))
+          : 0;
+        const mask = (other < 0.999 || mix[3] < 1 ? 7 :
+          ((drums < 0.999 || mix[0] < 1) ? 1 : 0) |
+          ((bass < 0.999 || mix[1] < 1) ? 2 : 0) |
+          ((vocals < 0.999 || mix[2] < 1) ? 4 : 0)) | extraSix;
         this.pending.header.setUint32(4, mask, true);
         this.port.postMessage(this.pending.bytes, [this.pending.bytes]);
         this.pending = this.makePacket();

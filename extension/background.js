@@ -39,7 +39,7 @@ async function startCapture(message) {
     try {
       await chrome.scripting.executeScript({ target: { tabId: message.tabId }, files: ["inline-sync.js"] });
       const delay = started.delayMs || (started.mode === "six" ? 14000 : 2500);
-      const result = await chrome.tabs.sendMessage(message.tabId, { target: "inline-sync", type: "start", mode: started.mode, delay, audioLatencyMs: started.audioLatencyMs || 0 });
+      const result = await chrome.tabs.sendMessage(message.tabId, { target: "inline-sync", type: "start", mode: started.mode, delay, audioLatencyMs: started.audioLatencyMs || 0, reduceVideo: started.reduceVideo });
       if (!result?.ok) throw new Error(result?.error || "Could not start video sync on YouTube.");
     } catch (error) {
       await chrome.runtime.sendMessage({ target: "audio", type: "stop" });
@@ -83,7 +83,7 @@ chrome.tabs?.onUpdated?.addListener((tabId, changeInfo) => {
       await chrome.scripting.executeScript({ target: { tabId }, files: ["inline-sync.js"] });
       if (current.syncVideo) {
         const delay = current.delayMs || (current.mode === "six" ? 14000 : 2500);
-        await chrome.tabs.sendMessage(tabId, { target: "inline-sync", type: "start", mode: current.mode, delay, audioLatencyMs: current.audioLatencyMs || 0 });
+        await chrome.tabs.sendMessage(tabId, { target: "inline-sync", type: "start", mode: current.mode, delay, audioLatencyMs: current.audioLatencyMs || 0, reduceVideo: current.reduceVideo });
       } else {
         await chrome.tabs.sendMessage(tabId, { target: "inline-sync", type: "start-transport" });
       }
@@ -98,6 +98,10 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   }
   if (message.target === "sync-delay" && sender.id === chrome.runtime.id && sender.url === offscreenUrl) {
     chrome.tabs.sendMessage(message.tabId, { target: "inline-sync", type: "update-delay", delay: message.delayMs, audioLatencyMs: message.audioLatencyMs }).catch(() => {});
+    return;
+  }
+  if (message.target === "sync-load" && sender.id === chrome.runtime.id && sender.url === offscreenUrl) {
+    chrome.tabs.sendMessage(message.tabId, { target: "inline-sync", type: "update-load", reduceVideo: message.reduceVideo }).catch(() => {});
     return;
   }
   if (message.target === "sync-cache-exhausted" && sender.id === chrome.runtime.id && sender.url === offscreenUrl) {

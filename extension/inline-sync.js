@@ -11,6 +11,7 @@
   const STEP_MS = 50;
   const LARGE_STEP_MS = 200;
   const TARGET_FRAME_INTERVAL_MS = 25; // keeps 24/25/30 fps full-rate without VSync jitter drops, halves 60 fps to 30 fps
+  const REDUCED_FRAME_INTERVAL_MS = 60;
   const DECODE_LOOKAHEAD_MS = 280;
   const RETAIN_EXTRA_MS = 3500;
   const STALE_JUMP_MS = 1800;
@@ -151,8 +152,14 @@
     }
   }
 
-  function readYouTubeCaption(player) {
-    const segs = player.querySelectorAll('.ytp-caption-window-container .ytp-caption-segment');
+  function readYouTubeCaption(player, cache) {
+    let container = cache?.captionContainer;
+    if (!container || !container.isConnected) {
+      container = player.querySelector('.ytp-caption-window-container');
+      if (cache) cache.captionContainer = container;
+    }
+    if (!container || !container.childElementCount) return '';
+    const segs = container.querySelectorAll('.ytp-caption-segment');
     if (!segs.length) return '';
     let out = '';
     for (let i = 0; i < segs.length; i++) {
@@ -173,7 +180,9 @@
     if (typeof VideoEncoder === 'undefined' || typeof VideoDecoder === 'undefined' || typeof VideoFrame === 'undefined') {
       return null;
     }
+    // Prefer hardware H.264 (Quick Sync / NVENC / VCN) so video sync stays off the CPU and 3D GPU queues.
     const candidates = [
+      { codec: 'avc1.42001f', bitrate: 1_600_000, avc: { format: 'annexb' }, hardwareAcceleration: 'prefer-hardware' },
       { codec: 'vp8', bitrate: 1_600_000 },
       { codec: 'avc1.42001f', bitrate: 1_600_000, avc: { format: 'annexb' } },
       { codec: 'vp09.00.10.08', bitrate: 1_400_000 },
@@ -187,10 +196,19 @@
         framerate: 30,
         latencyMode: 'realtime',
         ...(c.avc ? { avc: c.avc } : {}),
+        ...(c.hardwareAcceleration ? { hardwareAcceleration: c.hardwareAcceleration } : {}),
+      };
+      const decCfg = {
+        codec: c.codec,
+        optimizeForLatency: true,
+        ...(c.hardwareAcceleration ? { hardwareAcceleration: c.hardwareAcceleration } : {}),
       };
       try {
-        const sup = await VideoEncoder.isConfigSupported(cfg);
-        if (sup?.supported) return cfg;
+        const [encSup, decSup] = await Promise.all([
+          VideoEncoder.isConfigSupported(cfg),
+          VideoDecoder.isConfigSupported(decCfg),
+        ]);
+        if (encSup?.supported && decSup?.supported) return cfg;
       } catch {}
     }
     return null;
@@ -237,6 +255,12 @@
     let closed = false;
     let failed = false;
 
+    const decoderConfig = {
+      codec: codecConfig.codec,
+      optimizeForLatency: true,
+      ...(codecConfig.hardwareAcceleration ? { hardwareAcceleration: codecConfig.hardwareAcceleration } : {}),
+    };
+
     const decoder = new VideoDecoder({
       output: (frame) => {
         if (closed) { frame.close(); return; }
@@ -248,7 +272,7 @@
         current.onEngineError('WebCodecs decoder error: ' + err.message);
       },
     });
-    decoder.configure({ codec: codecConfig.codec, optimizeForLatency: true });
+    decoder.configure(decoderConfig);
 
     const encoder = new VideoEncoder({
       output: (chunk) => {
@@ -279,7 +303,7 @@
       flushDecoded();
       try {
         decoder.reset();
-        decoder.configure({ codec: codecConfig.codec, optimizeForLatency: true });
+        decoder.configure(decoderConfig);
       } catch {
         return;
       }
@@ -289,6 +313,8 @@
 
     return {
       mode: 'webcodecs',
+      codec: codecConfig.codec,
+      hardwareAcceleration: codecConfig.hardwareAcceleration || 'no-preference',
       width,
       height,
       capture(video, tsMs, words) {
@@ -339,7 +365,7 @@
         try {
           if (decoder.state !== 'closed') {
             decoder.reset();
-            decoder.configure({ codec: codecConfig.codec, optimizeForLatency: true });
+            decoder.configure(decoderConfig);
           }
         } catch {}
       },
@@ -593,6 +619,8 @@
       baseDelay: delay,
       audioLatencyMs,
       targetAudioLatencyMs: audioLatencyMs,
+      reduceVideo: options.reduceVideo === true,
+      lastCaptureAt: -Infinity,
       latencyUpdatedAt: performance.now(),
       captureLatencyMs,
       userOffsetMs,
@@ -607,6 +635,7 @@
       listeners: [],
       rendered: 0,
       lastCaption: '',
+      captionContainer: null,
       metricsAt: performance.now(),
       pausedAt: null,
       pausedTotalMs: 0,
@@ -682,6 +711,7 @@
       updateLabel();
       updateStatus();
       current.engine?.onDelayChanged(current.syncNow(), current.effectiveDelay());
+      current.schedulePresent?.();
     };
 
     earlier.onclick = (e) => adjustOffset(-(e.shiftKey ? LARGE_STEP_MS : STEP_MS));
@@ -727,6 +757,8 @@
         current.resumeClock();
         sendMediaClock(video);
       }
+      updateStatus();
+      current.schedulePresent?.();
     };
     current.onCacheExhausted = () => {
       if (current.stopped || state !== current) return;
@@ -736,6 +768,7 @@
     const onPauseOrWait = () => {
       if (current.stopped || state !== current) return;
       current.freezeClock();
+      updateStatus();
       sendTransport('pause');
     };
     const onPlaying = () => {
@@ -745,12 +778,15 @@
         return;
       }
       if (current.cacheMode) {
+        updateStatus();
         sendCacheSync(video);
         sendTransport('resume');
         return;
       }
       current.resumeClock();
       current.engine?.requestKeyFrame();
+      updateStatus();
+      current.schedulePresent?.();
       sendTransport('resume');
       sendMediaClock(video);
     };
@@ -767,6 +803,7 @@
       captionText.hidden = true;
       waiting.textContent = 'Syncing to the new position…';
       waiting.hidden = false;
+      updateStatus();
       sendTransport('flush', true);
     };
     const onSeeked = () => {
@@ -795,10 +832,13 @@
           current.engine?.reset();
           if (canResume) {
             current.resumeClock();
+            updateStatus();
+            current.schedulePresent?.();
             sendTransport('resume');
             sendMediaClock(video);
           } else if (video.paused) {
             waiting.textContent = 'Press Play to resume syncing';
+            updateStatus();
           }
         }, 100);
       });
@@ -816,6 +856,7 @@
       captionText.hidden = true;
       waiting.textContent = 'Waiting for the new video…';
       waiting.hidden = false;
+      updateStatus();
       sendTransport('flush', true);
     };
 
@@ -843,7 +884,10 @@
     addListener(video, 'seeked', onSeeked);
     addListener(video, 'emptied', onEmptied);
     addListener(document, 'visibilitychange', () => {
-      if (document.visibilityState === 'visible') current.engine?.requestKeyFrame();
+      if (document.visibilityState === 'visible') {
+        current.engine?.requestKeyFrame();
+        current.schedulePresent?.();
+      }
     });
     addListener(window, 'pagehide', () => {
       sendTransport('flush', true);
@@ -855,7 +899,7 @@
       if (!nextVideo) return;
       if (nextPlayer !== player || nextVideo !== video) {
         sendTransport('flush', true);
-        start(current.baseDelay, { mode, audioLatencyMs: current.targetAudioLatencyMs, captureLatencyMs: current.captureLatencyMs });
+        start(current.baseDelay, { mode, audioLatencyMs: current.targetAudioLatencyMs, captureLatencyMs: current.captureLatencyMs, reduceVideo: current.reduceVideo });
       } else if (layer.parentElement !== nextPlayer) {
         nextPlayer.append(layer);
       }
@@ -898,14 +942,17 @@
       // encoder on adaptive quality changes would discard the buffered pictures.
       if (!current.engine) {
         ensureEngine();
-      } else if (!current.seeking && !current.cacheMode && current.pausedAt === null) {
+      } else if (!document.hidden && !current.seeking && !current.cacheMode && current.pausedAt === null) {
         const expected = metadata?.expectedDisplayTime;
         const displayTime = Number.isFinite(expected) && Math.abs(expected - now) <= 50 ? expected : now;
         const tsMs = current.syncNow(displayTime);
-        try {
-          current.engine.capture(video, tsMs, readYouTubeCaption(player));
-        } catch (error) {
-          current.onEngineError('Frame capture error: ' + error.message);
+        if (!current.reduceVideo || tsMs - current.lastCaptureAt >= REDUCED_FRAME_INTERVAL_MS) {
+          current.lastCaptureAt = tsMs;
+          try {
+            current.engine.capture(video, tsMs, readYouTubeCaption(player, current));
+          } catch (error) {
+            current.onEngineError('Frame capture error: ' + error.message);
+          }
         }
       }
       if (!current.stopped && state === current && typeof video.requestVideoFrameCallback === 'function') {
@@ -922,7 +969,21 @@
       current.fallbackTimer = setInterval(() => captureStep(performance.now(), null), 33);
     }
 
+    function needsPresentLoop() {
+      if (current.stopped || state !== current) return false;
+      if (document.hidden || current.cacheMode) return false;
+      return !video.paused || Math.abs(current.audioLatencyMs - current.targetAudioLatencyMs) >= 1;
+    }
+
+    function schedulePresent() {
+      if (current.rafId || !needsPresentLoop()) return;
+      current.latencyUpdatedAt = performance.now();
+      current.rafId = requestAnimationFrame(presentLoop);
+    }
+    current.schedulePresent = schedulePresent;
+
     function presentLoop(now) {
+      current.rafId = 0;
       if (current.stopped || state !== current) return;
       try {
         if (!layer.isConnected || !video.isConnected) {
@@ -962,11 +1023,11 @@
       } catch (err) {
         current.onEngineError('presentLoop error: ' + err.message);
       }
-      if (!current.stopped && state === current) {
+      if (!current.rafId && needsPresentLoop()) {
         current.rafId = requestAnimationFrame(presentLoop);
       }
     }
-    current.rafId = requestAnimationFrame(presentLoop);
+    schedulePresent();
   }
 
   function startTransportOnly() {
@@ -1100,6 +1161,7 @@
     }
     if (Number.isFinite(audioLatencyMs) && audioLatencyMs >= 0 && audioLatencyMs <= 2100) {
       state.targetAudioLatencyMs = Math.round(audioLatencyMs);
+      state.schedulePresent?.();
     }
   }
 
@@ -1115,11 +1177,13 @@
     if (sender.id !== chrome.runtime.id || message.target !== 'inline-sync') return;
     try {
       if (message.type === 'start') {
-        start(message.delay, { mode: message.mode, audioLatencyMs: message.audioLatencyMs });
+        start(message.delay, { mode: message.mode, audioLatencyMs: message.audioLatencyMs, reduceVideo: message.reduceVideo });
       } else if (message.type === 'start-transport') {
         startTransportOnly();
       } else if (message.type === 'update-delay') {
         updateDelay(message.delay, message.audioLatencyMs);
+      } else if (message.type === 'update-load') {
+        if (state && !state.transportOnly) state.reduceVideo = message.reduceVideo === true;
       } else if (message.type === 'cache-exhausted') {
         state?.onCacheExhausted?.();
       } else if (message.type === 'stop') {

@@ -76,6 +76,7 @@ function status() {
     audioLatencyMs: session?.audioLatencyMs ?? 0,
     slow: session?.performance?.slow ?? false,
     syncVideo: session?.syncVideo ?? false,
+    reduceVideo: session?.videoLoad?.reduced ?? false,
     engineBackend: session?.engineBackend,
     setupMessage: session?.setupMessage,
     cacheActive: session?.cacheActive ?? false,
@@ -323,6 +324,7 @@ async function start(streamId, tabId, syncVideo, requestedMode, inlineVideo, eng
       current.timelineCache = new TimelineCache(current.mode);
     }
     current.syncVideo = effectiveSyncVideo;
+    if (effectiveSyncVideo) current.videoLoad = new VideoLoadPolicy();
     current.inlineVideo = inlineVideo;
     if (socket) {
       socket.addEventListener("close", (event) => {
@@ -341,6 +343,7 @@ async function start(streamId, tabId, syncVideo, requestedMode, inlineVideo, eng
     const context = new AudioContext({ sampleRate: 44100, latencyHint: "interactive" });
     current.context = context;
     await context.audioWorklet.addModule(chrome.runtime.getURL("live-mixer.js"));
+    await context.audioWorklet.addModule(chrome.runtime.getURL("dsp.js"));
     await context.audioWorklet.addModule(chrome.runtime.getURL("pitch-shifter.js"));
     await context.audioWorklet.addModule(chrome.runtime.getURL("pitch-worklet.js"));
     if (session !== current) {
@@ -411,6 +414,10 @@ async function start(streamId, tabId, syncVideo, requestedMode, inlineVideo, eng
       if (!current.keyDetector || current.cacheActive) return;
       const stride = 2 * 512;
       if (current.mode === "six" && stems.length >= 6 * stride) {
+        if (mask === 0 && dry) {
+          current.keyDetector.pushStereoPlanar(dry, 512);
+          return;
+        }
         // Pure harmony = bass(1) + other(3) + guitar(4) + piano(5); zero drums(0), zero vocals(2)!
         const bass = stems.subarray(stride, 2 * stride);
         const other = stems.subarray(3 * stride, 4 * stride);
@@ -449,6 +456,10 @@ async function start(streamId, tabId, syncVideo, requestedMode, inlineVideo, eng
         return;
       }
       if (current.mode === "hd" && stems.length >= 4 * stride && dry) {
+        if (mask === 0) {
+          current.keyDetector.pushStereoPlanar(dry, 512);
+          return;
+        }
         // HD mode: subtract vocals(2) from dry -> clean vocal-free instrumental!
         const vocals = stems.subarray(2 * stride, 3 * stride);
         for (let i = 0; i < stride; i++) harmonicScratch[i] = dry[i] - vocals[i];
@@ -460,14 +471,14 @@ async function start(streamId, tabId, syncVideo, requestedMode, inlineVideo, eng
       }
     };
 
-    const deliverStemPacket = (buf) => {
+    const deliverStemPacket = (buf, emittedMask) => {
       if (session !== current || !(buf instanceof ArrayBuffer) || buf.byteLength === 0) return;
       const startFrame = new DataView(buf).getInt32(0, true);
       const stems = new Float32Array(buf, 4);
       const input = getAlignedInput(startFrame);
       const dry = input?.audio;
-      feedCleanKeyAudio(stems, dry, input?.mask);
-      if (current.timelineCache && current.frameAnchor && !current.cacheActive && dry) {
+      feedCleanKeyAudio(stems, dry, emittedMask ?? input?.mask);
+      if (current.timelineCache && current.frameAnchor && !current.cacheActive && dry && emittedMask !== 0) {
         const mediaSample = current.frameAnchor.mediaSample + (startFrame - current.frameAnchor.frame);
         const slot = Math.round(mediaSample / 512);
         current.timelineCache.record(current.frameAnchor.videoId, slot, dry, stems);
@@ -508,13 +519,14 @@ async function start(streamId, tabId, syncVideo, requestedMode, inlineVideo, eng
       if (data instanceof ArrayBuffer) {
         const header = new DataView(data);
         const frame = header.getInt32(0, true);
+        const audio = new Float32Array(data, 8);
         current.lastSentFrame = frame;
         if (current.keyDetector && !current.cacheActive && !current.keyStemActive) {
-          current.keyDetector.pushStereoPlanar(new Float32Array(data, 8), 512);
+          current.keyDetector.pushStereoPlanar(audio, 512);
         }
         if ((current.timelineCache || current.keyDetector) && !current.cacheActive) {
           current.pendingDry.set(frame, {
-            audio: new Float32Array(data, 8).slice(),
+            audio,
             mask: header.getUint32(4, true),
           });
           if (current.pendingDry.size > 1600) {
@@ -539,6 +551,12 @@ async function start(streamId, tabId, syncVideo, requestedMode, inlineVideo, eng
         chrome.runtime.sendMessage({ target: "sync-cache-exhausted", tabId: current.tabId }).catch(() => {});
       } else if (data.type === "audio") {
         current.audio = data;
+        const reduceVideo = current.ready && data.signal && !current.cacheActive
+          ? current.videoLoad?.add(data.coverage)
+          : undefined;
+        if (current.inlineVideo && typeof reduceVideo === "boolean") {
+          chrome.runtime.sendMessage({ target: "sync-load", tabId: current.tabId, reduceVideo }).catch(() => {});
+        }
         if (socket && performance.now() - lastDiagnostic >= 2000) {
           lastDiagnostic = performance.now();
           diagnose(current, "audio", {

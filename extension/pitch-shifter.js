@@ -3,10 +3,10 @@
 // keep crisp stereo imaging without metallic hollowness.
 // Works inside AudioWorkletGlobalScope, browser window, and Node.js (CommonJS).
 (function (root, factory) {
-  const api = factory();
+  const api = factory(root);
   if (typeof module === 'object' && module.exports) module.exports = api;
   root.KaraokePitchShifter = api;
-})(typeof globalThis !== 'undefined' ? globalThis : self, function () {
+})(typeof globalThis !== 'undefined' ? globalThis : self, function (root) {
   const N = 2048;
   const HALF = N >> 1; // 1024
   const BINS = HALF + 1; // 1025
@@ -130,7 +130,7 @@
 
   class StereoPitchShifter {
     constructor() {
-      this.fft = new FastRealFFT(N);
+      this.fft = root.KaraokeDSP?.RealFFT ? new root.KaraokeDSP.RealFFT(N) : new FastRealFFT(N);
       this.win = new Float32Array(N);
       for (let i = 0; i < N; i++) {
         this.win[i] = 0.5 - 0.5 * Math.cos((TWO_PI * i) / N);
