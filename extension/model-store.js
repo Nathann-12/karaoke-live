@@ -11,7 +11,7 @@
     hd: {
       id: 'hd',
       name: 'UVR-MDX-NET-Inst_HQ_3.onnx',
-      label: 'คาราโอเกะ HD (2 แทร็ก)',
+      label: 'HD Karaoke (2 stems)',
       sizeMB: 64,
       url: 'https://huggingface.co/lissette/uvr/resolve/main/MDX-Net/UVR-MDX-NET-Inst_HQ_3.onnx',
       sha256: '317554b07fe1ea5279a77f2b1520a41ea4b93432560c4ffd08792c30fddf9adc',
@@ -20,7 +20,7 @@
     six: {
       id: 'six',
       name: 'htdemucs_6s_core.onnx',
-      label: 'แยกเครื่องดนตรี 6 แทร็ก (HT-Demucs Core)',
+      label: '6 Stems (HT-Demucs Core)',
       sizeMB: 111,
       url: null, // User imports local .runtime/demucs/htdemucs_6s_core.onnx once, or configures a hosted URL.
       sha256: '94554f47ec046069278be7c5ac4bcdbd1b46ff07b709c835ce4e66d51096a6ca',
@@ -70,24 +70,61 @@
     return hex;
   }
 
+  const SIX_BUNDLE_DIR = 'models/six/';
+  let bundledSixInfo;
+
+  function getBundledSixInfo() {
+    if (typeof chrome === 'undefined' || !chrome.runtime?.getURL) return Promise.resolve(null);
+    if (!bundledSixInfo) {
+      bundledSixInfo = fetch(chrome.runtime.getURL(SIX_BUNDLE_DIR + 'bundle.json'))
+        .then(response => response.ok ? response.json() : null)
+        .then(info => info?.sha256 === CATALOG.six.sha256 &&
+          Number.isSafeInteger(info.size) && info.size > 0 ? info : null)
+        .catch(() => null);
+    }
+    return bundledSixInfo;
+  }
+
+  async function readBundledSix() {
+    const info = await getBundledSixInfo();
+    if (!info) return null;
+    const response = await fetch(chrome.runtime.getURL(SIX_BUNDLE_DIR + CATALOG.six.name));
+    if (!response.ok) throw new Error('The bundled six-stem model is missing. Extract the entire ZIP and reload the extension.');
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (bytes.byteLength !== info.size || await sha256Hex(bytes) !== info.sha256) {
+      throw new Error('The bundled six-stem model failed verification. Download the ZIP again.');
+    }
+    return { id: 'six', bytes, size: info.size, sha256: info.sha256, source: 'bundled' };
+  }
+
   async function getModel(id) {
     const rec = await withStore('readonly', (s) => s.get(id));
-    if (!rec || !rec.bytes || (CATALOG[id]?.sha256 && rec.sha256 !== CATALOG[id].sha256)) return null;
+    if (!rec || !rec.bytes || (CATALOG[id]?.sha256 && rec.sha256 !== CATALOG[id].sha256)) {
+      return id === 'six' ? readBundledSix() : null;
+    }
     const bytes = rec.bytes instanceof Uint8Array ? rec.bytes : new Uint8Array(rec.bytes);
     return { id: rec.id, bytes, size: bytes.byteLength, sha256: rec.sha256, savedAt: rec.savedAt, source: rec.source };
   }
 
   async function listModels() {
-    const all = (await withStore('readonly', (s) => s.getAll())) || [];
+    const [records, bundledSix] = await Promise.all([
+      withStore('readonly', (s) => s.getAll()),
+      getBundledSixInfo(),
+    ]);
+    const all = records || [];
     const map = {};
     for (const key of Object.keys(CATALOG)) {
       const found = all.find((r) => r.id === key);
+      const cached = !!(found?.bytes && found.sha256 === CATALOG[key].sha256);
+      const bundle = key === 'six' ? bundledSix : null;
       map[key] = {
         ...CATALOG[key],
-        installed: !!(found && found.bytes && (!CATALOG[key].sha256 || found.sha256 === CATALOG[key].sha256)),
-        sizeBytes: found?.bytes?.byteLength || 0,
+        installed: cached || !!bundle,
+        cached,
+        bundled: !!bundle,
+        sizeBytes: cached ? found.bytes.byteLength : bundle?.size || 0,
         savedAt: found?.savedAt || null,
-        source: found?.source || null,
+        source: cached ? found.source : bundle ? 'bundled' : null,
       };
     }
     return map;
@@ -113,9 +150,9 @@
   async function downloadModel(id, onProgress, customUrl) {
     const spec = CATALOG[id];
     const url = customUrl || spec?.url;
-    if (!url) throw new Error('ยังไม่มีลิงก์ดาวน์โหลดสำหรับโมเดลนี้ กรุณานำเข้าไฟล์ .onnx ในหน้าสตูดิโอ');
+    if (!url) throw new Error('No download is available for this model. Import its ONNX file in Studio.');
     const resp = await fetch(url, { mode: 'cors', redirect: 'follow' });
-    if (!resp.ok) throw new Error(`ดาวน์โหลดโมเดลไม่สำเร็จ (HTTP ${resp.status})`);
+    if (!resp.ok) throw new Error(`Model download failed (HTTP ${resp.status})`);
     const total = Number(resp.headers.get('content-length')) || 0;
     const reader = resp.body?.getReader();
     let bytes;
@@ -139,19 +176,19 @@
     onProgress?.({ stage: 'verify', pct: 100 });
     const hash = await sha256Hex(bytes);
     if (spec?.sha256 && !customUrl && hash !== spec.sha256) {
-      throw new Error('ตรวจสอบ SHA-256 ของโมเดลไม่ผ่าน ไฟล์อาจเสียหาย');
+      throw new Error('Model SHA-256 verification failed. The file may be damaged.');
     }
     await saveModel(id, bytes, { sha256: hash, source: 'download' });
     return { id, bytes, size: bytes.byteLength, sha256: hash };
   }
 
   async function importModelFile(id, file) {
-    if (!file || file.size < 1024 * 1024) throw new Error('ไฟล์โมเดลมีขนาดเล็กผิดปกติ');
+    if (!file || file.size < 1024 * 1024) throw new Error('The model file is too small.');
     const spec = CATALOG[id];
-    if (!spec?.sha256) throw new Error('ไม่รู้จักโมเดลที่เลือก');
+    if (!spec?.sha256) throw new Error('Unknown model.');
     const bytes = new Uint8Array(await file.arrayBuffer());
     const hash = await sha256Hex(bytes);
-    if (hash !== spec.sha256) throw new Error('ตรวจสอบโมเดลไม่ผ่าน ไฟล์ไม่ตรงรุ่นหรือดาวน์โหลดไม่ครบ กรุณาดาวน์โหลดใหม่');
+    if (hash !== spec.sha256) throw new Error('Model verification failed. Choose the correct, complete ONNX file.');
     return saveModel(id, bytes, { sha256: hash, source: file.name || 'file' });
   }
 

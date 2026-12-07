@@ -341,7 +341,7 @@ class SixModel:
             return
         ok, reason, warm_s = self._self_test_current_backend()
         if not ok:
-            raise RuntimeError('ตรวจสอบโมเดล 6 แทร็กไม่ผ่าน: ' + reason)
+            raise RuntimeError('Six-stem model verification failed: ' + reason)
         if self.backend_name.startswith('dml:') and warm_s < 1.0:
             self.left_packets, self.step_packets = FAST_LEFT_PACKETS, FAST_STEP_PACKETS
             self.recommended_delay_ms = 5500

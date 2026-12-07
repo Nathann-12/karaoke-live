@@ -40,7 +40,7 @@ async function startCapture(message) {
       await chrome.scripting.executeScript({ target: { tabId: message.tabId }, files: ["inline-sync.js"] });
       const delay = started.delayMs || (started.mode === "six" ? 14000 : 2500);
       const result = await chrome.tabs.sendMessage(message.tabId, { target: "inline-sync", type: "start", mode: started.mode, delay, audioLatencyMs: started.audioLatencyMs || 0 });
-      if (!result?.ok) throw new Error(result?.error || "เปิดภาพซิงก์บน YouTube ไม่สำเร็จ");
+      if (!result?.ok) throw new Error(result?.error || "Could not start video sync on YouTube.");
     } catch (error) {
       await chrome.runtime.sendMessage({ target: "audio", type: "stop" });
       throw error;
@@ -57,7 +57,7 @@ async function startCapture(message) {
 
 async function route(message) {
   if (message.type === "start") {
-    if (starting) return { active: false, error: "กำลังเริ่มคาราโอเกะในอีกหน้าต่างหนึ่ง" };
+    if (starting) return { active: false, error: "Karaoke is starting in another window." };
     starting = true;
     try {
       return await startCapture(message);

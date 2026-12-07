@@ -1,90 +1,69 @@
-# 🎤 คาราโอเกะสด — Karaoke Live
+# Karaoke Live
 
-เปลี่ยนเพลงบน YouTube ให้เป็นคาราโอเกะ ลดเสียงร้อง หรือปรับระดับเสียงเครื่องดนตรีได้จากเบราว์เซอร์ โปรแกรมประมวลผลบนเครื่องของคุณ
+Reduce vocals on YouTube, mix individual instruments, or separate local music files. Audio processing runs on your device in Chrome or Edge.
 
-> **รุ่นทดลองสำหรับเพื่อน ๆ:** บางเพลงอาจแยกได้ไม่สะอาด และความเร็วขึ้นอยู่กับสเปกเครื่อง ถ้าเจอปัญหาฝากบอกผู้พัฒนาได้เลย
+**[Download the complete Windows and macOS ZIP](https://github.com/Nathann-12/karaoke-live/releases/download/v1.0.7/karaoke-live.zip)** · [Release notes](https://github.com/Nathann-12/karaoke-live/releases/tag/v1.0.7)
 
-## ก่อนเริ่ม
+The ZIP includes the extension and the Fast and 6 Stems models. HD Karaoke downloads its model automatically on first use. You don't need a separate model file or a manual import.
 
-- ใช้ **คอมพิวเตอร์ Windows หรือ Mac** ที่มี Microsoft Edge หรือ Google Chrome เวอร์ชันใหม่ (เวอร์ชัน 116 ขึ้นไป) วิธีนี้ยังไม่รองรับ Safari หรือโทรศัพท์ และรุ่นทดลองยังไม่ได้ทดสอบบน Mac จริง
-- ต้องมีอินเทอร์เน็ตสำหรับดาวน์โหลดส่วนขยายและโมเดลครั้งแรก และมีพื้นที่ว่างสำหรับโมเดล
-- **โหมดร้องคาราโอเกะ** ดาวน์โหลดโมเดลครั้งแรกประมาณ 64 MB แล้วเก็บไว้ในเบราว์เซอร์ การเปิดครั้งแรกอาจใช้เวลาหลายนาที
-- เครื่องที่มี GPU และรองรับ WebGPU มีโอกาสทำงานได้เร็วกว่า บางเครื่องอาจแยกเสียงสดไม่ทัน หากช้า ลองใช้โหมดแยกจากไฟล์เพลงด้านล่าง
+## Requirements
 
-## ติดตั้งครั้งแรก — ทำครั้งเดียว
+- Desktop Chrome or Edge 116 or newer on Windows or macOS. Tested on Windows. macOS has not been verified on hardware. Safari and mobile browsers are unsupported.
+- Internet access for YouTube and the first HD model download. Allow at least 300 MB of disk space for the ZIP, extracted files, and HD cache.
+- Separation speed varies by device. If HD or 6 Stems falls behind, use Fast or separate a file in Studio.
 
-1. ไปที่หน้า [ดาวน์โหลด Karaoke Live รุ่นทดลอง 1.0.6](https://github.com/Nathann-12/karaoke-live/releases/tag/v1.0.6)
-2. ในหัวข้อ **Assets** กดไฟล์ **`karaoke-live.zip`** เพื่อดาวน์โหลด
-3. เปิดโฟลเดอร์ดาวน์โหลด แล้วแยกไฟล์:
-   - **Windows:** คลิกขวา `karaoke-live.zip` → **Extract All… / แยกทั้งหมด** → กดแยกไฟล์
-   - **Mac:** ดับเบิลคลิก `karaoke-live.zip` ใน Finder จะได้โฟลเดอร์ที่แยกไฟล์แล้ว
+## วิธีติดตั้ง
 
-   จำตำแหน่งโฟลเดอร์ที่แยกไว้เพื่อใช้ในขั้นตอนต่อไป
-4. เปิด Edge พิมพ์ `edge://extensions` ในช่องที่อยู่แล้วกด Enter ถ้าใช้ Chrome ให้พิมพ์ `chrome://extensions` แทน
-5. เปิดสวิตช์ **Developer mode / โหมดนักพัฒนาซอฟต์แวร์**
-6. กด **Load unpacked / โหลดส่วนขยายที่แตกไฟล์แล้ว** เลือกโฟลเดอร์ที่แยกจาก `karaoke-live.zip` ซึ่งมีไฟล์ `manifest.json` อยู่ข้างใน แล้วกด **Select Folder / เลือกโฟลเดอร์**
-7. กดไอคอน **ส่วนขยาย** รูปจิ๊กซอว์ข้างช่องที่อยู่ แล้วปักหมุด **Karaoke Live** ไว้ เพื่อเปิดใช้ง่ายครั้งต่อไป
+1. กด **Download the complete Windows and macOS ZIP** ด้านบน แล้วดาวน์โหลด `karaoke-live.zip` ไม่ต้องโหลดไฟล์โมเดลแยก
+2. แตกไฟล์ ZIP ให้ครบ บน Windows ให้คลิกขวาแล้วเลือก **Extract All…** บน Mac ให้ดับเบิลคลิกไฟล์ใน Finder
+3. เปิด Chrome แล้วพิมพ์ `chrome://extensions` หรือเปิด Edge แล้วพิมพ์ `edge://extensions` ในช่องที่อยู่
+4. เปิด **Developer mode** กด **Load unpacked** แล้วเลือกโฟลเดอร์ที่แตกไฟล์ ซึ่งต้องมี `manifest.json` อยู่ข้างใน
+5. กดไอคอนจิ๊กซอว์ข้างช่องที่อยู่ แล้วปักหมุด **Karaoke Live** เพื่อให้เปิดใช้ง่ายขึ้น
 
-**สำคัญ:** เก็บโฟลเดอร์ที่แยกไฟล์ไว้ อย่าย้ายหรือลบหลังติดตั้ง เพราะเบราว์เซอร์อ่านส่วนขยายจากโฟลเดอร์นั้น
+เก็บโฟลเดอร์ที่แตกไฟล์ไว้ที่เดิม เพราะเบราว์เซอร์อ่านส่วนขยายจากโฟลเดอร์นี้โดยตรง ติดตั้งเสร็จแล้วเปิด YouTube และกดไอคอน Karaoke Live ได้เลย ไม่ต้องเปิด Terminal หรือรันคำสั่ง
 
-## ใช้ตัดเสียงร้องจาก YouTube
+### วิธีอัปเดต
 
-1. เปิดเพลงที่ต้องการบน YouTube แล้วกดเล่น
-2. คลิกไอคอน **Karaoke Live** ข้างช่องที่อยู่
-3. เลือก **ร้อง HD** แล้วกด **เริ่มคาราโอเกะ** หรือเลือก **เร็วพิเศษ** หากต้องการความหน่วงต่ำ (โมเดลของโหมดเร็วพิเศษมีเงื่อนไขสำหรับการใช้งานที่ไม่ใช่เชิงพาณิชย์)
-4. ครั้งแรกให้รอดาวน์โหลดและเตรียมโมเดล ระหว่างเตรียมเสียงเพลงอาจเงียบชั่วคราว เมื่อเริ่มทำงานแล้วปรับแถบ **เสียงร้อง** ไปทางซ้ายเพื่อลดเสียง หรือเลือกปุ่ม **คาราโอเกะ**
-5. ในโหมด HD หรือ 6 แทร็ก เปิด **ซิงก์ภาพบน YouTube** ก่อนกดเริ่ม ระบบจะปรับความหน่วงภาพให้ตามเสียง ใช้ปุ่ม − / + ปรับเพิ่มได้ และกดตัวเลขกลางเพื่อคืนค่าอัตโนมัติ
-6. เมื่อเลิกใช้ คลิกส่วนขยายแล้วกด **หยุดคาราโอเกะ**
+1. ดาวน์โหลด ZIP ใหม่ แตกไฟล์ แล้วคัดลอกไฟล์และโฟลเดอร์ทั้งหมดไปทับในโฟลเดอร์เดิมที่ติดตั้งอยู่ ให้ `manifest.json` อยู่ตำแหน่งเดิม
+2. เปิดหน้าส่วนขยาย กด **Reload** ที่การ์ด Karaoke Live แล้วตรวจว่าขึ้น **1.0.7**
+3. รีเฟรช YouTube แล้วกด **Start Karaoke** อีกครั้ง วิธีนี้เก็บ ID ของส่วนขยายไว้ และปกติใช้แคช HD เดิมต่อได้
 
-เสียงที่ผ่าน AI มีความหน่วงตามความเร็วเครื่อง การซิงก์ภาพช่วยให้ภาพตามเสียง แต่ไม่ได้ทำให้ AI ประมวลผลล่วงหน้าได้ทุกกรณี
+## Choose a mode
 
-## ทดลองแยกกลอง เบส กีตาร์ และเปียโน
+| Mode | What you get | First use |
+| --- | --- | --- |
+| **Fast** | Low-delay mixing for vocals, drums, bass, and other instruments | Model included. The weights are licensed for non-commercial use. |
+| **HD Karaoke** | Separate vocals and instrumental accompaniment | Automatically downloads and caches about 64 MB from Hugging Face. |
+| **6 Stems** | Vocals, drums, bass, guitar, piano/keys, and other instruments | Model included. Uses more memory and processing time. |
 
-โหมด 6 แทร็กต้องดาวน์โหลดโมเดลเพิ่ม **ครั้งแรกครั้งเดียว**:
+## Live karaoke on YouTube
 
-1. ไปที่ [หน้าดาวน์โหลดรุ่นทดลอง 1.0.6](https://github.com/Nathann-12/karaoke-live/releases/tag/v1.0.6) และใน **Assets** กด **`karaoke-6-stem-model.zip`** (ดาวน์โหลดประมาณ 61 MB; หลังแยกไฟล์ประมาณ 105 MB)
-2. แยกไฟล์ ZIP ที่ดาวน์โหลด: บน Windows คลิกขวา → **Extract All… / แยกทั้งหมด**; บน Mac ดับเบิลคลิกไฟล์ จะได้ `htdemucs_6s_core.onnx`
-3. คลิกไอคอน Karaoke Live แล้วกด **แยกไฟล์เพลงในเครื่อง (.mp3 / .wav)** ที่ด้านล่าง
-4. ในหน้าที่เปิดขึ้น เลือก **แยก 6 แทร็ก** → กด **เลือกไฟล์โมเดล (.onnx)** → เลือก `htdemucs_6s_core.onnx` ที่เพิ่งแยกไฟล์ รอจนบันทึกเสร็จ
-5. กลับไปแท็บ YouTube คลิกส่วนขยาย เลือก **แยก 6 แทร็ก** แล้วกด **เริ่มคาราโอเกะ** จากนั้นปรับแถบเสียงแต่ละเครื่องดนตรีได้
+1. Play a song on YouTube and open the **Karaoke Live** popup.
+2. Choose a mode. For **HD Karaoke** or **6 Stems**, enable **Sync YouTube video** if you want the picture delayed to match the processed audio.
+3. Select **Start Karaoke**. Wait for the model to load.
+4. Select **Karaoke** or turn **Vocals** down. Use the other sliders where available. **Original mix** restores the original balances.
+5. Once the key appears, use the transpose **−** and **+** buttons to shift by a semitone. Click the value between them to reset.
+6. Use **−** on the video overlay if the picture is late and **+** if it is early. Click the delay value to reset the manual offset.
+7. Select **Stop Karaoke** to return to normal playback.
 
-ไฟล์โมเดลจะถูกเก็บในเบราว์เซอร์ จึงไม่ต้องเลือกใหม่ทุกครั้ง แต่ถ้าล้างข้อมูลส่วนขยายอาจต้องนำเข้าใหม่ โหมดนี้ใช้ทรัพยากรมากกว่าและอาจไม่ทันบนบางเครื่อง โดยเฉพาะเสียงเปียโน/คีย์บอร์ดอาจยังมีเสียงอื่นปน
+Key detection is an estimate, and separation quality varies by song. Video sync aligns playback by delaying the picture.
 
-ถ้าขึ้นว่าตรวจสอบโมเดลไม่ผ่าน ให้ดาวน์โหลด ZIP จากลิงก์ด้านบนใหม่ แยก ZIP แล้วเลือกไฟล์ `.onnx` ที่อยู่ข้างใน ไม่ใช่ไฟล์ ZIP
+## Separate files in Studio
 
-## อัปเดตจากรุ่นเก่า
+1. Open the popup and select **Open Studio**.
+2. Choose **HD Karaoke** or **6 Stems**. Drop a file or browse for one. Studio accepts MP3, WAV, FLAC, M4A, and compatible MP4 files up to 15 minutes.
+3. Select **Separate**. When it finishes, play, seek, mute or solo stems, set an A–B loop, or change the key.
+4. Select **Export WAV** to save the current mix and transposition locally.
 
-1. ดาวน์โหลดและแยก `karaoke-live.zip` รุ่นล่าสุด แล้วคัดลอกไฟล์จาก ZIP ไปทับไฟล์ในโฟลเดอร์ที่ติดตั้งไว้ (ไฟล์ `manifest.json` ต้องอยู่ตำแหน่งเดิม)
-2. ไปที่ `edge://extensions` หรือ `chrome://extensions` แล้วกด **โหลดซ้ำ / Reload** ที่การ์ด Karaoke Live ตรวจว่าขึ้น **1.0.6**
-3. รีเฟรช YouTube แล้วกดเริ่มอีกครั้ง หากระบบขอโมเดล ให้นำเข้าไฟล์ `.onnx` ตามขั้นตอนแยก 6 แทร็กด้านบน
+## Troubleshooting
 
-บน Mac ให้ใช้โหมดที่ประมวลผลในเบราว์เซอร์ตามคู่มือนี้ ไฟล์ `.cmd` สำหรับโปรแกรมท้องถิ่นทางเลือกเป็นไฟล์สำหรับ Windows และใช้เปิดบน Mac ไม่ได้
-
-ถ้าใช้โปรแกรมเสียง Windows ทางเลือกจากซอร์สโค้ด ให้ใช้ส่วนขยายและโปรแกรมเสียงจากรุ่นเดียวกัน แล้วเปิดโปรแกรมเสียงใหม่หลังอัปเดต
-
-## แยกเสียงจากไฟล์เพลงในเครื่อง
-
-1. คลิกไอคอนส่วนขยาย → **แยกไฟล์เพลงในเครื่อง (.mp3 / .wav)**
-2. เลือก **ร้องคาราโอเกะ HD** หรือ **แยก 6 แทร็ก** (โหมด 6 แทร็กต้องนำเข้าโมเดลตามขั้นตอนด้านบนก่อน)
-3. คลิกพื้นที่เลือกไฟล์ เลือกเพลงจากเครื่อง แล้วกด **เริ่มแยกเสียง**
-4. รอจนเสร็จ จากนั้นกดเล่น ปรับแต่ละแทร็ก หรือกด **บันทึกไฟล์ WAV** ได้
-
-โหมดไฟล์ต้องรอแยกให้เสร็จก่อนเล่น ระยะเวลาขึ้นอยู่กับความยาวเพลงและสเปกเครื่อง
-
-## ถ้าใช้งานไม่ได้
-
-| อาการ | ลองทำตามนี้ |
+| Issue | What to try |
 | --- | --- |
-| ไม่เจอส่วนขยาย | เปิดหน้าส่วนขยาย ตรวจว่าเปิด Developer mode แล้วเลือกโฟลเดอร์ที่มี `manifest.json` โดยตรง |
-| หาไอคอนไม่เจอ | กดไอคอนจิ๊กซอว์ข้างช่องที่อยู่ แล้วปักหมุด Karaoke Live |
-| เปิดครั้งแรกนาน หรือดาวน์โหลดไม่สำเร็จ | ตรวจอินเทอร์เน็ต แล้วหยุดและเริ่มใหม่ รอให้ดาวน์โหลดและเตรียมโมเดลเสร็จ |
-| แยก 6 แทร็กไม่ได้ | ตรวจว่าเลือกไฟล์ `htdemucs_6s_core.onnx` ในหน้าสตูดิโอแล้ว และลองโหมด HD หากเครื่องประมวลผลไม่ทัน |
-| เสียงร้องยังได้ยิน หรือเสียงเดิมกลับมา | ตรวจว่าแถบเสียงร้องอยู่ที่ 0% คุณภาพขึ้นกับแต่ละเพลงและสเปกเครื่อง หากขึ้นข้อความว่าเครื่องโหลดหนัก ให้ลองปิดโปรแกรมอื่นหรือใช้โหมดไฟล์ |
-| ภาพไม่ตรงเสียง | เปิดซิงก์ภาพก่อนเริ่ม และใช้ปุ่ม − / + บนวิดีโอปรับเพิ่ม วิดีโอบางรายการอาจไม่รองรับ |
-| ส่วนขยายขึ้นข้อผิดพลาดหลังอัปเดต | ไปที่หน้าส่วนขยาย กดปุ่มโหลดซ้ำ แล้วกลับมาเปิดเพลงใหม่ |
+| Extension is missing or shows an old version | Check the folder and version on the browser's Extensions page. Reload the extension and refresh YouTube. |
+| Studio asks for a six-stem model | Use the release asset `karaoke-live.zip` instead of GitHub's generated source archive. Extract the entire ZIP, including `models/six`, and reload. |
+| HD model download fails | Check your connection and access to Hugging Face, then try again. Fast and 6 Stems come with the ZIP. |
+| Live audio cuts out or returns to the original mix | Close other heavy apps, try Fast, or use Studio. |
+| Picture and sound still differ | Use HD or 6 Stems, enable video sync, and adjust the overlay. Wait for buffering after a seek. |
+| No audio after stopping | Reload YouTube and check the tab mute setting and player volume. |
 
-## ความเป็นส่วนตัวและเครดิต
-
-เสียงจากแท็บและไฟล์เพลงประมวลผลบนเครื่อง โมเดล HD ดาวน์โหลดจาก Hugging Face ในการใช้งานครั้งแรก โมเดลที่ดาวน์โหลดเก็บในเบราว์เซอร์ อ่านรายละเอียดได้ที่ [นโยบายความเป็นส่วนตัว](PRIVACY_POLICY.md)
-
-โหมด HD ใช้ UVR MDX-Net ส่วนโหมด 6 แทร็กใช้ HT-Demucs 6s ของ Meta และใช้ ONNX Runtime Web อ่านเครดิตและเงื่อนไขของส่วนประกอบได้ที่ [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) สิทธิ์แจกจ่ายน้ำหนักโมเดล HD ยังอยู่ระหว่างตรวจสอบ
+See the [developer guide](DEVELOPER.md) for the optional Windows audio engines, the [privacy policy](PRIVACY_POLICY.md) for data handling, and the [third-party notices](THIRD_PARTY_NOTICES.md) for model and software licenses.

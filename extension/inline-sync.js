@@ -487,7 +487,7 @@
   function start(delay, options = {}) {
     const player = document.querySelector('#movie_player');
     const video = player?.querySelector('video');
-    if (!player || !video) throw new Error('ไม่พบตัวเล่นวิดีโอ YouTube');
+    if (!player || !video) throw new Error('YouTube video player not found.');
     stop(false);
 
     const style = document.createElement('style');
@@ -544,12 +544,12 @@
     caption.append(captionText);
     const waiting = document.createElement('div');
     waiting.className = 'karaoke-inline-wait';
-    waiting.textContent = 'กำลังซิงก์ภาพกับเสียง…';
+    waiting.textContent = 'Syncing video with audio…';
 
     const controls = document.createElement('div');
     controls.className = 'karaoke-inline-controls';
     controls.setAttribute('role', 'group');
-    controls.setAttribute('aria-label', 'ซิงก์ภาพ');
+    controls.setAttribute('aria-label', 'Video sync');
     const syncStatus = document.createElement('span');
     syncStatus.className = 'karaoke-sync-status';
     syncStatus.setAttribute('role', 'status');
@@ -558,16 +558,16 @@
     adjust.className = 'karaoke-sync-adjust';
     const earlier = document.createElement('button');
     earlier.textContent = '−';
-    earlier.title = 'ให้ภาพเร็วขึ้น 50 ms (กด Shift ค้าง = 200 ms)';
+    earlier.title = 'Show video 50 ms earlier (Shift: 200 ms)';
     const label = document.createElement('button');
     label.className = 'karaoke-offset-btn';
-    label.title = 'คลิกเพื่อรีเซ็ตค่าปรับซิงก์เป็น 0';
+    label.title = 'Reset video sync offset';
     const later = document.createElement('button');
     later.textContent = '+';
-    later.title = 'ให้ภาพช้าลง 50 ms (กด Shift ค้าง = 200 ms)';
+    later.title = 'Show video 50 ms later (Shift: 200 ms)';
     const close = document.createElement('button');
     close.textContent = '×';
-    close.title = 'ปิดภาพซิงก์';
+    close.title = 'Turn off video sync';
     for (const button of [earlier, label, later, close]) {
       button.type = 'button';
       button.setAttribute('aria-label', button.title);
@@ -645,7 +645,7 @@
         metrics('video_error');
         startTransportOnly();
         const notice = document.createElement('div');
-        notice.textContent = 'ซิงก์ภาพไม่ได้กับวิดีโอนี้ เสียงยังทำงานอยู่';
+        notice.textContent = 'Video sync is unavailable for this video. Audio is still active.';
         Object.assign(notice.style, {
           position: 'absolute', top: '12px', left: '12px', zIndex: '100',
           padding: '8px', color: 'white', background: '#9b3030', borderRadius: '6px',
@@ -656,7 +656,7 @@
     };
     state = current;
 
-    const statusLabels = { waiting: 'รอซิงก์', paused: 'พักอยู่', adjusting: 'กำลังปรับ', manual: 'ชดเชยเอง', auto: 'ซิงก์อัตโนมัติ', cache: 'ภาพสดจากแคช' };
+    const statusLabels = { waiting: 'Buffering', paused: 'Paused', adjusting: 'Adjusting', manual: 'Manual offset', auto: 'Auto sync', cache: 'Cached playback' };
     const updateStatus = () => {
       const next = video.paused ? 'paused' : current.cacheMode ? 'cache' : !waiting.hidden ? 'waiting'
         : Math.abs(current.audioLatencyMs - current.targetAudioLatencyMs) >= 5 ? 'adjusting'
@@ -671,7 +671,7 @@
       const totalSec = (current.effectiveDelay() / 1000).toFixed(2);
       const offSign = current.userOffsetMs > 0 ? '+' : '';
       const offText = current.userOffsetMs === 0 ? '' : ` (${offSign}${current.userOffsetMs}ms)`;
-      const text = `ภาพ ${totalSec} วิ${offText}`;
+      const text = `Video ${totalSec} s${offText}`;
       if (label.textContent !== text) label.textContent = text;
     };
     current.updateLabel = updateLabel;
@@ -730,7 +730,7 @@
     };
     current.onCacheExhausted = () => {
       if (current.stopped || state !== current) return;
-      exitCacheVisual('กำลังเข้าสู่โหมดแยกเสียงสด…');
+      exitCacheVisual('Switching to live separation…');
     };
 
     const onPauseOrWait = () => {
@@ -765,7 +765,7 @@
       current.engine?.reset();
       current.lastCaption = '';
       captionText.hidden = true;
-      waiting.textContent = 'กำลังปรับไปช่วงเวลาใหม่…';
+      waiting.textContent = 'Syncing to the new position…';
       waiting.hidden = false;
       sendTransport('flush', true);
     };
@@ -798,7 +798,7 @@
             sendTransport('resume');
             sendMediaClock(video);
           } else if (video.paused) {
-            waiting.textContent = 'กดเล่นเพื่อเริ่มช่วงเวลาใหม่';
+            waiting.textContent = 'Press Play to resume syncing';
           }
         }, 100);
       });
@@ -814,7 +814,7 @@
       current.engine?.reset();
       current.lastCaption = '';
       captionText.hidden = true;
-      waiting.textContent = 'กำลังรอเพลงใหม่…';
+      waiting.textContent = 'Waiting for the new video…';
       waiting.hidden = false;
       sendTransport('flush', true);
     };
@@ -828,7 +828,7 @@
           sendCacheSync(video);
           if (current.cacheEndSec > 0 && video.currentTime >= current.cacheEndSec - 0.12) {
             sendTransport('flush', false);
-            exitCacheVisual('กำลังเข้าสู่โหมดแยกเสียงสด…');
+            exitCacheVisual('Switching to live separation…');
           }
         }
       } else if (!video.paused && !current.seeking && clockTick % 6 === 0) {

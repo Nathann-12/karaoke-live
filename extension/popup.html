@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="th">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>คาราโอเกะสด</title>
+  <title>Karaoke Live</title>
   <link rel="stylesheet" href="popup.css">
   <script src="key-detector.js" defer></script>
   <script src="popup.js" defer></script>
@@ -13,33 +13,33 @@
     <div class="brand">
       <div class="mark" id="brandMark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
       <div>
-        <h1>คาราโอเกะสด</h1>
-        <p class="tagline">ตัดเสียงร้องและแยกแทร็กดนตรี</p>
+        <h1>Karaoke Live</h1>
+        <p class="tagline">Vocal reduction and stem mixing</p>
       </div>
     </div>
-    <span id="livePill" class="live-pill" hidden><span class="live-dot"></span>กำลังทำงาน</span>
+    <span id="livePill" class="live-pill" hidden><span class="live-dot"></span>Active</span>
   </header>
 
-  <section id="setupPanel" class="panel" aria-label="ตั้งค่าการใช้งาน">
-    <div class="segmented" role="radiogroup" aria-label="โหมดแยกเสียง">
+  <section id="setupPanel" class="panel" aria-label="Karaoke setup">
+    <div class="segmented" role="radiogroup" aria-label="Separation mode">
       <button type="button" class="seg-btn" data-mode="fast" role="radio" aria-checked="false">
-        <span class="seg-title">เร็วพิเศษ</span>
-        <span class="seg-sub">~0.1 วิ · 4 แทร็ก</span>
+        <span class="seg-title">Fast</span>
+        <span class="seg-sub">~0.1 s · 4 stems</span>
       </button>
       <button type="button" class="seg-btn" data-mode="hd" role="radio" aria-checked="true">
-        <span class="seg-title">ร้อง HD</span>
-        <span class="seg-sub">ตัดร้องเนียน</span>
+        <span class="seg-title">HD Karaoke</span>
+        <span class="seg-sub">Vocals + instrumental</span>
       </button>
       <button type="button" class="seg-btn" data-mode="six" role="radio" aria-checked="false">
-        <span class="seg-title">6 แทร็ก</span>
-        <span class="seg-sub">แยกครบ 6 ชิ้น</span>
+        <span class="seg-title">6 Stems</span>
+        <span class="seg-sub">Mix six tracks</span>
       </button>
     </div>
 
     <label id="syncRow" class="switch-row" for="syncVideo">
       <span class="switch-copy">
-        <span class="switch-title">ซิงก์ภาพบน YouTube</span>
-        <span class="switch-sub">หน่วงภาพให้ตรงกับเสียงที่แยก</span>
+        <span class="switch-title">Sync YouTube video</span>
+        <span class="switch-sub">Delay the picture to match the processed audio</span>
       </span>
       <span class="switch">
         <input id="syncVideo" type="checkbox" checked>
@@ -47,43 +47,43 @@
       </span>
     </label>
 
-    <p id="fastNote" class="fast-note" hidden>หน่วงแค่ ~0.1 วิ ภาพและเสียงตรงทันที ไม่ต้องซิงก์ภาพ</p>
+    <p id="fastNote" class="fast-note" hidden>Fast has about 0.1 seconds of processing delay. Video sync is available in HD and 6 Stems.</p>
   </section>
 
   <button type="button" id="toggle" class="cta" data-active="false">
     <span class="cta-icon" aria-hidden="true"></span>
-    <span id="toggleText">เริ่มคาราโอเกะ</span>
+    <span id="toggleText">Start Karaoke</span>
   </button>
 
   <div id="statusBox" class="status-box" data-live="false" data-error="false">
     <span class="status-dot" aria-hidden="true"></span>
-    <p id="status" role="status">เปิดเพลงบน YouTube แล้วกดเริ่ม</p>
+    <p id="status" role="status">Play a song on YouTube, then select Start.</p>
   </div>
 
-  <section id="mixer" class="mixer" hidden aria-label="ปรับระดับเสียง">
+  <section id="mixer" class="mixer" hidden aria-label="Stem mixer">
     <div class="key-bar">
       <div class="key-info">
-        <span class="key-label">คีย์</span>
-        <span id="keyBadge" class="key-badge is-waiting">กำลังหาคีย์…</span>
+        <span class="key-label">Key</span>
+        <span id="keyBadge" class="key-badge is-waiting">Detecting key…</span>
       </div>
-      <div class="transpose-ctrl" aria-label="ปรับคีย์เพลง (Transpose)">
-        <button type="button" id="transposeDown" class="step-btn" title="ลดคีย์ 1 เซมิโทน">−</button>
-        <button type="button" id="transposeVal" class="step-val" title="คลิกเพื่อกลับคีย์เดิม">0</button>
-        <button type="button" id="transposeUp" class="step-btn" title="เพิ่มคีย์ 1 เซมิโทน">+</button>
+      <div class="transpose-ctrl" aria-label="Transpose">
+        <button type="button" id="transposeDown" class="step-btn" title="Lower by one semitone">−</button>
+        <button type="button" id="transposeVal" class="step-val" title="Reset to the original key">0</button>
+        <button type="button" id="transposeUp" class="step-btn" title="Raise by one semitone">+</button>
       </div>
     </div>
 
     <div class="presets" id="presets">
-      <button type="button" class="chip" data-preset="karaoke">คาราโอเกะ</button>
-      <button type="button" class="chip hd-only" data-preset="guide">ร้องคลอ 30%</button>
-      <button type="button" class="chip six-only" data-preset="vocals" hidden>ร้องล้วน</button>
-      <button type="button" class="chip" data-preset="original">เสียงเดิม</button>
+      <button type="button" class="chip" data-preset="karaoke">Karaoke</button>
+      <button type="button" class="chip hd-only" data-preset="guide">Guide vocals 30%</button>
+      <button type="button" class="chip six-only" data-preset="vocals" hidden>Vocals only</button>
+      <button type="button" class="chip" data-preset="original">Original mix</button>
     </div>
 
     <div class="sliders">
       <div class="track-row" data-track="vocals">
         <div class="track-meta">
-          <button type="button" class="track-name" data-mute="2" title="คลิกเพื่อปิด/เปิดเสียงแทร็กนี้">เสียงร้อง</button>
+          <button type="button" class="track-name" data-mute="2" title="Mute or unmute this stem">Vocals</button>
           <output for="vocals">0%</output>
         </div>
         <input id="vocals" data-stem="2" type="range" min="0" max="100" value="0">
@@ -91,7 +91,7 @@
 
       <div class="track-row multi-stem" data-track="drums" hidden>
         <div class="track-meta">
-          <button type="button" class="track-name" data-mute="0" title="คลิกเพื่อปิด/เปิดเสียงแทร็กนี้">กลอง</button>
+          <button type="button" class="track-name" data-mute="0" title="Mute or unmute this stem">Drums</button>
           <output for="drums">100%</output>
         </div>
         <input id="drums" data-stem="0" type="range" min="0" max="100" value="100">
@@ -99,7 +99,7 @@
 
       <div class="track-row multi-stem" data-track="bass" hidden>
         <div class="track-meta">
-          <button type="button" class="track-name" data-mute="1" title="คลิกเพื่อปิด/เปิดเสียงแทร็กนี้">เบส</button>
+          <button type="button" class="track-name" data-mute="1" title="Mute or unmute this stem">Bass</button>
           <output for="bass">100%</output>
         </div>
         <input id="bass" data-stem="1" type="range" min="0" max="100" value="100">
@@ -107,7 +107,7 @@
 
       <div class="track-row six-stem" data-track="guitar" hidden>
         <div class="track-meta">
-          <button type="button" class="track-name" data-mute="4" title="คลิกเพื่อปิด/เปิดเสียงแทร็กนี้">กีตาร์</button>
+          <button type="button" class="track-name" data-mute="4" title="Mute or unmute this stem">Guitar</button>
           <output for="guitar">100%</output>
         </div>
         <input id="guitar" data-stem="4" type="range" min="0" max="100" value="100">
@@ -115,7 +115,7 @@
 
       <div class="track-row six-stem" data-track="piano" hidden>
         <div class="track-meta">
-          <button type="button" class="track-name" data-mute="5" title="คลิกเพื่อปิด/เปิดเสียงแทร็กนี้">เปียโน / คีย์บอร์ด</button>
+          <button type="button" class="track-name" data-mute="5" title="Mute or unmute this stem">Piano / Keys</button>
           <output for="piano">100%</output>
         </div>
         <input id="piano" data-stem="5" type="range" min="0" max="100" value="100">
@@ -123,7 +123,7 @@
 
       <div class="track-row multi-stem" data-track="other" hidden>
         <div class="track-meta">
-          <button type="button" class="track-name" data-mute="3" title="คลิกเพื่อปิด/เปิดเสียงแทร็กนี้">เสียงอื่น ๆ</button>
+          <button type="button" class="track-name" data-mute="3" title="Mute or unmute this stem">Other</button>
           <output for="other">100%</output>
         </div>
         <input id="other" data-stem="3" type="range" min="0" max="100" value="100">
@@ -138,7 +138,7 @@
         <circle cx="6" cy="18" r="3"></circle>
         <circle cx="18" cy="16" r="3"></circle>
       </svg>
-      <span>แยกไฟล์เพลงในเครื่อง (.mp3 / .wav)</span>
+      <span>Open Studio</span>
       <svg class="arrow" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M9 18l6-6-6-6"></path>
       </svg>

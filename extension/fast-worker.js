@@ -40,7 +40,7 @@ self.onmessage = async ({ data }) => {
         bytes = data.bytes instanceof Uint8Array ? data.bytes : new Uint8Array(data.bytes);
       } else if (data.modelUrl) {
         const resp = await fetch(data.modelUrl);
-        if (!resp.ok) throw new Error(`โหลดโมเดลไม่สำเร็จ (${resp.status})`);
+        if (!resp.ok) throw new Error(`Could not load the model (${resp.status})`);
         bytes = new Uint8Array(await resp.arrayBuffer());
       } else {
         throw new Error('Missing modelUrl or bytes');

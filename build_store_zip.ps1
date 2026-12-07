@@ -1,7 +1,7 @@
 # Build a Chrome Web Store & Microsoft Edge Add-ons compliant ZIP package.
 # Keeps local extension/manifest.json untouched (preserving local unpacked ID via "key"),
 # while stripping "key" inside dist/karaoke-live-store.zip as required by Chrome Web Store.
-param([string]$OutputZip, [switch]$KeepUnpackedKey)
+param([string]$OutputZip, [switch]$KeepUnpackedKey, [string]$SixModelPath)
 
 $ErrorActionPreference = "Stop"
 
@@ -21,6 +21,20 @@ New-Item -ItemType Directory -Path $DistDir -Force | Out-Null
 try {
   # Copy extension files cleanly
   Copy-Item -Path (Join-Path $ExtDir "*") -Destination $StageDir -Recurse -Force
+
+  if ($SixModelPath) {
+    $model = Get-Item -LiteralPath $SixModelPath
+    $expectedHash = "94554f47ec046069278be7c5ac4bcdbd1b46ff07b709c835ce4e66d51096a6ca"
+    if ((Get-FileHash -LiteralPath $model.FullName -Algorithm SHA256).Hash -ne $expectedHash) {
+      throw "The bundled 6-stem model does not match the supported HT-Demucs model."
+    }
+    $modelDir = Join-Path $StageDir "models/six"
+    New-Item -ItemType Directory -Path $modelDir -Force | Out-Null
+    Copy-Item -LiteralPath $model.FullName -Destination (Join-Path $modelDir "htdemucs_6s_core.onnx")
+    Copy-Item -LiteralPath (Join-Path $Root "licenses/DEMUCS-MIT.txt") -Destination $modelDir
+    $info = @{ size = $model.Length; sha256 = $expectedHash } | ConvertTo-Json -Compress
+    [System.IO.File]::WriteAllText((Join-Path $modelDir "bundle.json"), $info)
+  }
 
   # Remove any OS/editor junk files if present
   Get-ChildItem -Path $StageDir -Recurse -Force -Include ".DS_Store","Thumbs.db","*.map","*.tmp","*.bak" | Remove-Item -Force -ErrorAction SilentlyContinue

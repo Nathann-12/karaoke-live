@@ -1,12 +1,12 @@
 <!doctype html>
-<html lang="th">
+<html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ภาพคาราโอเกะ</title><link rel="stylesheet" href="viewer.css"><script src="viewer.js" defer></script></head>
+<title>Karaoke Video</title><link rel="stylesheet" href="viewer.css"><script src="viewer.js" defer></script></head>
 <body>
-  <header><strong>ภาพคาราโอเกะ</strong><span>ภาพทดลอง · ควบคุมเพลงที่แท็บ YouTube</span></header>
-  <main><img id="picture" alt="ภาพจากแท็บที่หน่วงให้ตรงกับเสียง"><p id="waiting">กำลังเตรียมภาพ รอสักครู่…</p></main>
-  <footer><label for="delay">ปรับภาพให้ตรงเสียง <output id="delayValue">2.5 วินาที</output></label>
+  <header><strong>Karaoke Video</strong><span>Control playback in the YouTube tab</span></header>
+  <main><img id="picture" alt="Delayed video from the selected tab"><p id="waiting">Preparing video…</p></main>
+  <footer><label for="delay">Video delay <output id="delayValue">2.5 s</output></label>
     <input type="range" id="delay" min="1500" max="3500" step="50" value="2500">
-    <small>ถ้าภาพมาก่อนเสียง ให้เลื่อนไปทางขวา · ถ้าภาพมาหลังเสียง ให้เลื่อนไปทางซ้าย</small>
+    <small>Move right if video is early, or left if video is late.</small>
   </footer>
 </body></html>

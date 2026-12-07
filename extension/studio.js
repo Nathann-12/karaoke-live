@@ -100,11 +100,13 @@
     sixInstalled = !!list.six.installed;
     syncModeUi();
 
-    const installed = [list.hd, list.six].filter((m) => m.installed);
+    const installed = [list.hd, list.six].filter((m) => m.cached);
     const totalMb = installed.reduce((acc, m) => acc + (m.sizeBytes || 0), 0) / 1048576;
     cacheSummary.textContent = installed.length
-      ? `แคชโมเดลในเบราว์เซอร์: ${installed.length} รายการ (${totalMb.toFixed(1)} MB)`
-      : 'ยังไม่มีไฟล์โมเดลในแคช (จะดาวน์โหลดอัตโนมัติเมื่อเริ่มแยกครั้งแรก)';
+      ? `Cached models: ${installed.length} models (${totalMb.toFixed(1)} MB)`
+      : list.six.bundled
+        ? 'The six-stem model is included and ready to use.'
+        : 'No cached models yet.';
     clearModelsBtn.hidden = installed.length === 0;
   }
 
@@ -122,7 +124,7 @@
     importSix.value = '';
     if (abortCtrl || changingModels) return;
     changingModels = true;
-    sixNoticeText.textContent = 'กำลังบันทึกไฟล์โมเดล 6 แทร็กไว้ในเบราว์เซอร์…';
+    sixNoticeText.textContent = 'Saving the six-stem model…';
     try {
       await store.importModelFile('six', f);
       if (activeSessionMode === 'six') {
@@ -131,9 +133,9 @@
         activeSessionMode = null;
       }
       await refreshModels();
-      setStatus('พร้อมใช้งานโหมด 6 แทร็กแล้ว', 'ok');
+      setStatus('Six-stem mode is ready.', 'ok');
     } catch (err) {
-      sixNoticeText.textContent = 'นำเข้าไม่สำเร็จ: ' + err.message;
+      sixNoticeText.textContent = 'Import failed: ' + err.message;
     } finally {
       changingModels = false;
     }
@@ -150,7 +152,7 @@
       activeSessionMode = null;
       await refreshModels();
     } catch (err) {
-      setStatus('ล้างแคชโมเดลไม่สำเร็จ: ' + err.message, 'error');
+      setStatus('Could not clear the model cache: ' + err.message, 'error');
     } finally {
       changingModels = false;
     }
@@ -161,7 +163,7 @@
     selectedFile = file;
     dropzone.classList.add('has-file');
     fileLabel.textContent = file.name;
-    fileHint.textContent = `ขนาด ${(file.size / 1048576).toFixed(2)} MB · คลิกหรือวางไฟล์ใหม่เพื่อเปลี่ยน`;
+    fileHint.textContent = `${(file.size / 1048576).toFixed(2)} MB · Click or drop another file to replace it`;
     separateBtn.disabled = !!abortCtrl;
   }
 
@@ -215,7 +217,7 @@
     const mode = selectedMode;
     if (mode === 'six' && !sixInstalled) {
       sixSetupBanner.hidden = false;
-      setStatus('กรุณาเลือกไฟล์โมเดล 6 แทร็กด้านบนก่อนเริ่มแยก', 'error');
+      setStatus('Choose the six-stem model before starting separation.', 'error');
       return;
     }
 
@@ -225,14 +227,14 @@
     cancelBtn.hidden = false;
     progressWrap.hidden = false;
     progressFill.style.width = '3%';
-    setStatus('กำลังอ่านไฟล์เพลง…');
+    setStatus('Reading audio file…');
 
     try {
       const { left, right } = await decodeTo44100Stereo(file);
-      if (abortCtrl.signal.aborted) throw new Error('ยกเลิกการแยกเสียง');
+      if (abortCtrl.signal.aborted) throw new Error('Separation canceled.');
       const durSec = left.length / 44100;
       if (durSec > 15 * 60) {
-        throw new Error('ไฟล์ยาวเกิน 15 นาที แนะนำเลือกเพลงที่สั้นกว่านี้เพื่อให้เบราว์เซอร์ทำงานลื่นไหล');
+        throw new Error('This file exceeds 15 minutes. Choose a shorter clip.');
       }
       if (!activeSession || activeSessionMode !== mode) {
         await activeSession?.close();
@@ -245,22 +247,22 @@
         activeSessionMode = mode;
         await refreshModels();
       }
-      setStatus('กำลังแยกเสียง…');
+      setStatus('Separating audio…');
       const result = await engine.separateFullSong(
         activeSession,
         left,
         right,
         (p) => {
           progressFill.style.width = `${Math.max(5, p.pct)}%`;
-          const eta = p.etaSec > 1 ? ` · เหลือประมาณ ${Math.ceil(p.etaSec)} วินาที` : '';
-          setStatus(`กำลังแยกเสียง ${p.pct}%${eta}`);
+          const eta = p.etaSec > 1 ? ` · About ${Math.ceil(p.etaSec)} s left` : '';
+          setStatus(`Separating audio: ${p.pct}%${eta}`);
         },
         abortCtrl.signal
       );
-      if (abortCtrl.signal.aborted) throw new Error('ยกเลิกการแยกเสียง');
+      if (abortCtrl.signal.aborted) throw new Error('Separation canceled.');
       loadSeparatedResult(file.name, result, left, right);
       progressFill.style.width = '100%';
-      setStatus('แยกเสียงเสร็จแล้ว กดเล่นและปรับแทร็กด้านล่างได้เลย', 'ok');
+      setStatus('Separation complete. Play the result and adjust the stems below.', 'ok');
     } catch (err) {
       setStatus(err.message, 'error');
     } finally {
@@ -308,16 +310,16 @@
     studioTransposeDown.disabled = semitones <= -6;
     studioTransposeUp.disabled = semitones >= 6;
     if (!detectedKey) {
-      studioKeyBadge.textContent = 'ไม่ทราบคีย์';
+      studioKeyBadge.textContent = 'Unknown key';
       studioKeyBadge.title = '';
       return;
     }
     const det = globalThis.KaraokeKeyDetector;
     const tuneNote = Math.abs(detectedKey.tuningCents || 0) >= 10
-      ? ` · จูน ${detectedKey.tuningCents > 0 ? '+' : ''}${detectedKey.tuningCents}¢`
+      ? ` · Tuning ${detectedKey.tuningCents > 0 ? '+' : ''}${detectedKey.tuningCents}¢`
       : '';
-    const relNote = detectedKey.relativeLabel ? ` · คีย์คู่ขนาน ${detectedKey.relativeLabel}` : '';
-    studioKeyBadge.title = `ความมั่นใจ ${detectedKey.confidence || 0}%${relNote}${tuneNote}`;
+    const relNote = detectedKey.relativeLabel ? ` · Relative key ${detectedKey.relativeLabel}` : '';
+    studioKeyBadge.title = `Confidence: ${detectedKey.confidence || 0}%${relNote}${tuneNote}`;
 
     if (semitones === 0 || !det) {
       studioKeyBadge.textContent = detectedKey.label;
@@ -370,7 +372,7 @@
     playing = false;
     stopSources();
     if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
-    playPause.textContent = 'เล่น';
+    playPause.textContent = 'Play';
   }
 
   function durationSec() {
@@ -393,7 +395,7 @@
     } catch (error) {
       if (request === playbackRequest) {
         stopPlayback();
-        setStatus('เปิดระบบปรับคีย์ไม่ได้: ' + error.message, 'error');
+        setStatus('Could not start transposition: ' + error.message, 'error');
       }
       return;
     }
@@ -404,7 +406,7 @@
     offsetSec = Math.max(0, Math.min(dur - 0.01, sec));
     startedAtCtx = ctx.currentTime;
     playing = true;
-    playPause.textContent = 'หยุด';
+    playPause.textContent = 'Pause';
 
     for (let i = 0; i < separated.stems.length; i++) {
       const stem = separated.stems[i];
@@ -528,14 +530,14 @@
       mBtn.type = 'button';
       mBtn.className = 'btn-ghost ms-btn' + (stem.muted ? ' active-m' : '');
       mBtn.textContent = 'M';
-      mBtn.title = 'ปิดเสียงแทร็กนี้';
+      mBtn.title = 'Mute this stem';
       mBtn.onclick = () => { stem.muted = !stem.muted; mBtn.classList.toggle('active-m', stem.muted); applyGains(); };
 
       const sBtn = document.createElement('button');
       sBtn.type = 'button';
       sBtn.className = 'btn-ghost ms-btn' + (stem.solo ? ' active-s' : '');
       sBtn.textContent = 'S';
-      sBtn.title = 'ฟังเฉพาะแทร็กนี้ (Solo)';
+      sBtn.title = 'Solo this stem';
       sBtn.onclick = () => { stem.solo = !stem.solo; sBtn.classList.toggle('active-s', stem.solo); applyGains(); };
 
       const slider = document.createElement('input');

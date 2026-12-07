@@ -37,18 +37,18 @@ function renderKeyAndTranspose() {
   transposeUp.disabled = semitones >= 6;
 
   if (!detectedKey) {
-    keyBadge.textContent = "กำลังหาคีย์…";
-    keyBadge.title = "รอช่วงดนตรีประมาณ 3–4 วินาทีเพื่อวิเคราะห์คีย์";
+    keyBadge.textContent = "Detecting key…";
+    keyBadge.title = "Allow a few seconds of music for key detection.";
     keyBadge.classList.add("is-waiting");
     return;
   }
   keyBadge.classList.remove("is-waiting");
   const det = globalThis.KaraokeKeyDetector;
   const tuneNote = Math.abs(detectedKey.tuningCents || 0) >= 10
-    ? ` · จูน ${detectedKey.tuningCents > 0 ? "+" : ""}${detectedKey.tuningCents}¢`
+    ? ` · Tuning ${detectedKey.tuningCents > 0 ? "+" : ""}${detectedKey.tuningCents}¢`
     : "";
-  const relNote = detectedKey.relativeLabel ? ` · คีย์คู่ขนาน ${detectedKey.relativeLabel}` : "";
-  keyBadge.title = `ความมั่นใจ ${detectedKey.confidence || 0}%${relNote}${tuneNote}`;
+  const relNote = detectedKey.relativeLabel ? ` · Relative key ${detectedKey.relativeLabel}` : "";
+  keyBadge.title = `Confidence: ${detectedKey.confidence || 0}%${relNote}${tuneNote}`;
 
   if (semitones === 0 || !det) {
     keyBadge.textContent = detectedKey.relativeTie && detectedKey.relativeLabel
@@ -188,10 +188,10 @@ function render(result) {
 
   toggle.dataset.active = String(active);
   toggleText.textContent = active
-    ? "หยุดคาราโอเกะ"
+    ? "Stop Karaoke"
     : result.elsewhere
-      ? "สลับมาใช้ในแท็บนี้"
-      : "เริ่มคาราโอเกะ";
+      ? "Use this tab"
+      : "Start Karaoke";
 
   const audio = result.audio;
   const isLive = !!result.ready && (result.cacheActive || (audio?.signal && audio.coverage >= 0.9));
@@ -203,18 +203,18 @@ function render(result) {
   brandMark.classList.toggle("is-live", isLive);
 
   const message = result.error || (
-    result.elsewhere ? "กำลังเปิดคาราโอเกะอยู่ในอีกแท็บหนึ่ง" :
+    result.elsewhere ? "Karaoke Live is active in another tab." :
     result.setupMessage ? result.setupMessage :
-    result.cacheActive ? "เล่นจากแคชทันใจ · กรอย้อนหลังได้ทันที" :
-    result.ready && !audio?.signal ? "รอเสียงเพลงจากแท็บนี้…" :
-    result.ready && audio.coverage < 0.9 ? "เครื่องกำลังโหลดหนัก บางช่วงจะเล่นเสียงเดิมชั่วคราว" :
-    result.ready && result.slow ? "เครื่องแยก 6 แทร็กเริ่มไม่ทัน ลองสลับใช้โหมดร้อง HD หรือเร็วพิเศษ" :
+    result.cacheActive ? "Playing from cache. Rewind is available." :
+    result.ready && !audio?.signal ? "Waiting for audio from this tab…" :
+    result.ready && audio.coverage < 0.9 ? "High system load. Some audio may play unseparated." :
+    result.ready && result.slow ? "Six-stem separation is falling behind. Try HD or Fast." :
     result.ready ? (
-      activeMode === "six" ? "กำลังแยก 6 แทร็กสด · ปรับเสียงด้านล่างได้เลย" :
-      activeMode === "fast" ? "กำลังแยกเสียงเร็วพิเศษ (~0.1 วิ) · ปรับได้ 4 แทร็ก" :
-      "กำลังตัดเสียงร้องสด · ปรับเสียงร้องด้านล่างได้เลย"
+      activeMode === "six" ? "Live six-stem separation is running." :
+      activeMode === "fast" ? "Fast mode is running. Mix four stems below." :
+      "HD is running. Adjust vocals below."
     ) :
-    active ? "กำลังเริ่มระบบเสียง…" : "เปิดเพลงบน YouTube แล้วกดเริ่ม"
+    active ? "Starting audio…" : "Play a song on YouTube, then select Start."
   );
   if (statusLine.textContent !== message) statusLine.textContent = message;
 }
@@ -252,9 +252,9 @@ toggle.addEventListener("click", async () => {
     }
     statusBox.dataset.error = "false";
     statusBox.dataset.live = "false";
-    statusLine.textContent = "กำลังเริ่มระบบเสียง…";
+    statusLine.textContent = "Starting audio…";
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (!tab?.id) throw new Error("เปิดแท็บที่เล่นเพลงก่อน");
+    if (!tab?.id) throw new Error("Open the tab playing music first.");
     tabId = tab.id;
     render(await send("start", {
       syncVideo: selectedMode === "fast" ? false : syncVideo.checked,

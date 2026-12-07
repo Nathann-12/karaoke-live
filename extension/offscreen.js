@@ -117,12 +117,12 @@ function connect(current, url, timeoutMs = 2500) {
       clearTimeout(timer);
       try { socket.close(); } catch {}
       if (current.socket === socket) current.socket = undefined;
-      reject(new Error(event?.reason || "เปิด Start Karaoke.cmd แล้วลองอีกครั้ง"));
+      reject(new Error(event?.reason || "Run Start Karaoke.cmd and try again."));
     }
     socket.addEventListener("close", onClose, { once: true });
     function onMessage({ data }) {
       if (data === "loading:six") {
-        current.setupMessage = "กำลังเตรียมโมเดล 6 แทร็ก อาจใช้เวลาสักครู่…";
+        current.setupMessage = "Preparing the six-stem model…";
         clearTimeout(timer);
         timer = setTimeout(onClose, 120000);
         return;
@@ -176,7 +176,7 @@ function pushCacheSlots(current, fromSlot, count = 80) {
 
 async function startVideo(current, stream) {
   const track = stream.getVideoTracks()[0];
-  if (!track) throw new Error("รับภาพจากแท็บไม่ได้ ลองเปิดใหม่อีกครั้ง");
+  if (!track) throw new Error("Could not capture video from this tab. Restart Karaoke Live and try again.");
   const video = document.createElement("video");
   video.muted = true;
   video.srcObject = new MediaStream([track]);
@@ -184,7 +184,7 @@ async function startVideo(current, stream) {
   current.videoBuffer = new FrameDelay(current.delayMs || (current.mode === "six" ? 14000 : 2500));
   const canvas = document.createElement("canvas");
   const ctx = canvas.getContext("2d", { alpha: false });
-  await withTimeout(video.play(), 4000, "เปิดภาพจากแท็บไม่สำเร็จ");
+  await withTimeout(video.play(), 4000, "Could not start tab video capture.");
   let busy = false;
   current.videoTimer = setInterval(async () => {
     if (busy || session !== current || !video.videoWidth) return;
@@ -232,7 +232,7 @@ async function start(streamId, tabId, syncVideo, requestedMode, inlineVideo, eng
     semitones: 0,
     keyDetector: typeof KaraokeKeyDetector !== "undefined" ? new KaraokeKeyDetector.LiveKeyDetector(44100) : null,
     lastVideoId: null,
-    setupMessage: "กำลังเชื่อมต่อเอนจินแยกเสียง…",
+    setupMessage: "Connecting to the separation engine…",
   };
   session = current;
   lastError = undefined;
@@ -246,7 +246,7 @@ async function start(streamId, tabId, syncVideo, requestedMode, inlineVideo, eng
     requestedStream.then((stream) => {
       if (session !== current) stream.getTracks().forEach((track) => track.stop());
     }, () => {});
-    const stream = await withTimeout(requestedStream, 4000, "Chrome ยังรับเสียงจากแท็บนี้ไม่ได้");
+    const stream = await withTimeout(requestedStream, 4000, "Chrome could not capture audio from this tab.");
     if (session !== current) {
       stream.getTracks().forEach((track) => track.stop());
       return status();
@@ -276,7 +276,7 @@ async function start(streamId, tabId, syncVideo, requestedMode, inlineVideo, eng
         try {
           socket = await connect(current, engineUrl, 2000);
         } catch {
-          throw new Error("โหมดเร็วพิเศษไม่พร้อมใช้งาน");
+          throw new Error("Fast mode is unavailable.");
         }
       }
     } else if (enginePreference !== "browser") {
@@ -290,15 +290,15 @@ async function start(streamId, tabId, syncVideo, requestedMode, inlineVideo, eng
       } catch (localErr) {
         if (enginePreference === "local") {
           throw new Error(modeTarget === "six"
-            ? "เปิด Start Six Stems.cmd และรอให้พร้อมก่อน"
-            : "เปิด Start Karaoke HD.cmd แล้วลองอีกครั้ง");
+            ? "Run Start Six Stems.cmd and wait until it is ready."
+            : "Run Start Karaoke HD.cmd and try again.");
         }
       }
     }
 
     if (!socket && !fastAdapter) {
       if (typeof KaraokeBrowserEngine === "undefined") {
-        throw new Error("ไม่พบเอนจินในเบราว์เซอร์ กรุณาเปิดโปรแกรมเสียงบนเครื่อง");
+        throw new Error("Browser separation is unavailable. Try the optional local audio engine.");
       }
       browserSession = await KaraokeBrowserEngine.createBrowserSession(modeTarget, {
         liveOnly: true,
@@ -327,15 +327,15 @@ async function start(streamId, tabId, syncVideo, requestedMode, inlineVideo, eng
     if (socket) {
       socket.addEventListener("close", (event) => {
         const message = event.reason === "CPU cannot keep up"
-          ? "เครื่องประมวลผล 6 แทร็กไม่ทัน ลองปิดโปรแกรมอื่นหรือใช้โหมด HD"
+          ? "Six-stem separation cannot keep up. Close other apps or switch to HD."
           : event.reason === "GPU cannot keep up"
-            ? "เครื่องประมวลผล HD ไม่ทัน ลองใช้โหมดเร็วพิเศษ"
+            ? "HD separation cannot keep up. Try Fast mode."
             : event.code === 1011
-              ? "โมเดลแยกเสียงหยุดทำงาน ลองเริ่มใหม่หรือเปลี่ยนโหมด"
-              : "โปรแกรมเสียงถูกปิด เปิดใหม่แล้วลองอีกครั้ง";
+              ? "The separation model stopped. Restart or switch modes."
+              : "The local audio engine stopped. Restart it and try again.";
         stop(current, message);
       }, { once: true });
-      if (socket.readyState !== WebSocket.OPEN) throw new Error("โปรแกรมเสียงตัดการเชื่อมต่อ");
+      if (socket.readyState !== WebSocket.OPEN) throw new Error("The local audio engine disconnected.");
     }
 
     const context = new AudioContext({ sampleRate: 44100, latencyHint: "interactive" });
@@ -479,7 +479,7 @@ async function start(streamId, tabId, syncVideo, requestedMode, inlineVideo, eng
     if (socket) {
       transport = new AudioTransport(socket, () => {
         diagnose(current, "transport_error", { buffered_bytes: socket.bufferedAmount });
-        stop(current, "เครื่องประมวลผลเสียงไม่ทัน ลองปิดภาพซิงก์หรือโปรแกรมที่ใช้การ์ดจอ");
+        stop(current, "Audio processing cannot keep up. Turn off video sync or close GPU-heavy apps.");
       });
       socket.addEventListener("message", ({ data }) => {
         if (typeof data === "string" && data.startsWith("performance:") && current.performance) {
@@ -491,14 +491,14 @@ async function start(streamId, tabId, syncVideo, requestedMode, inlineVideo, eng
     } else if (fastAdapter) {
       fastAdapter.setCallbacks({
         onStemPacket: deliverStemPacket,
-        onError: (err) => stop(current, "เอนจินโหมดเร็วพิเศษหยุดทำงาน: " + (err?.message || err)),
+        onError: (err) => stop(current, "Fast mode stopped: " + (err?.message || err)),
       });
       current.browserAdapter = fastAdapter;
     } else if (browserSession) {
       current.browserAdapter = KaraokeBrowserEngine.createLiveAdapter(browserSession, {
         onStemPacket: deliverStemPacket,
         onPerformance: (ms) => { current.performance?.add(ms); },
-        onError: (err) => stop(current, "เอนจิน AI ในเบราว์เซอร์หยุดทำงาน: " + (err?.message || err)),
+        onError: (err) => stop(current, "Browser separation stopped: " + (err?.message || err)),
       });
       current.browserSession = null; // Ownership transfers to the adapter.
     }
@@ -548,11 +548,11 @@ async function start(streamId, tabId, syncVideo, requestedMode, inlineVideo, eng
         }
       }
     };
-    node.addEventListener("processorerror", () => stop(current, "มิกเซอร์เสียงหยุดทำงาน"));
+    node.addEventListener("processorerror", () => stop(current, "The audio mixer stopped."));
     context.createMediaStreamSource(stream).connect(node);
     node.connect(pitchNode);
     pitchNode.connect(context.destination);
-    await withTimeout(context.resume(), 2500, "Chrome ยังไม่เปิดเสียงจากแท็บนี้");
+    await withTimeout(context.resume(), 2500, "Chrome could not start audio playback for this tab.");
     if (session !== current) return status();
     pushSyncLatency(true);
     if (current.mode !== "standard") current.syncClockTimer = setInterval(() => pushSyncLatency(true), 250);

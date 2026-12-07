@@ -53,14 +53,14 @@
     let cached = await store.getModel(mode);
     if (cached?.bytes) return cached.bytes;
     if (mode === 'hd') {
-      onStatus?.('กำลังดาวน์โหลดโมเดล HD ครั้งแรก (64 MB)…');
+      onStatus?.('Downloading the HD model (64 MB)…');
       const dl = await store.downloadModel('hd', (p) => {
-        if (p.stage === 'download') onStatus?.(`กำลังดาวน์โหลดโมเดล HD ${p.pct}%…`);
-        else if (p.stage === 'verify') onStatus?.('กำลังตรวจสอบความถูกต้องของโมเดล HD…');
+        if (p.stage === 'download') onStatus?.(`Downloading HD model: ${p.pct}%…`);
+        else if (p.stage === 'verify') onStatus?.('Verifying the HD model…');
       });
       return dl.bytes;
     }
-    throw new Error('โหมด 6 แทร็กต้องเลือกไฟล์โมเดลครั้งแรกในหน้า "แยกไฟล์เพลงในเครื่อง" หรือเปิด Start Six Stems.cmd');
+    throw new Error('Use the complete GitHub download or import the six-stem model in Studio.');
   }
 
   class BrowserSession {
@@ -154,7 +154,7 @@
     for (const ep of tryOrder) {
       let session = null;
       try {
-        onStatus?.(`กำลังเตรียมโมเดลในเบราว์เซอร์ (${ep === 'webgpu' ? 'WebGPU' : 'WASM CPU'})…`);
+        onStatus?.(`Loading the model in your browser (${ep === 'webgpu' ? 'WebGPU' : 'WASM CPU'})…`);
         session = await ort.InferenceSession.create(bytes, {
           executionProviders: [ep],
           graphOptimizationLevel: 'all',
@@ -178,7 +178,7 @@
           if (!Number.isFinite(warm.vocL[1000])) throw new Error('HD warm output non-finite');
           if (options.liveOnly && warmMs > 1150) {
             await tmp.close();
-            throw new Error(`เบราว์เซอร์ WebGPU ประมวลผล HD ช้ากว่าเวลาจริงเล็กน้อย (${(warmMs / 1000).toFixed(2)} วิ/รอบ) แนะนำเปิด Start Karaoke HD.cmd หรือใช้หน้าสตูดิโอ 0 ms`);
+            throw new Error(`This browser cannot run HD in real time (${(warmMs / 1000).toFixed(2)} s per window). Try Studio or the optional Windows HD engine.`);
           }
           tmp.warmMs = warmMs;
           return tmp;
@@ -218,7 +218,7 @@
           tmp.deadlineMs = Math.round((tmp.stepPackets * PACKET_FRAMES * 1000) / 44100);
           if (options.liveOnly && warmMs > tmp.deadlineMs * 0.98) {
             await tmp.close();
-            lastErr = new Error(`โหมด 6 แทร็กในเบราว์เซอร์ช้าเกินไป (${(warmMs / 1000).toFixed(1)} วิ/รอบ) แนะนำใช้หน้าสตูดิโอแยกไฟล์เพลง หรือเปิด Start Six Stems.cmd`);
+            lastErr = new Error(`This browser cannot run six stems in real time (${(warmMs / 1000).toFixed(1)} s per window). Try Studio or the optional Windows six-stem engine.`);
             continue;
           }
           return tmp;
@@ -228,7 +228,7 @@
         try { await session?.release(); } catch {}
       }
     }
-    throw lastErr || new Error('เริ่มต้นเอนจิน AI ในเบราว์เซอร์ไม่สำเร็จ');
+    throw lastErr || new Error('Could not start the separation engine in your browser.');
   }
 
   // Live packet adapter matching offscreen.js WebSocket transport interface
@@ -422,7 +422,7 @@
       let prevTail = null;
 
       for (let w = 0; w < totalWindows; w++) {
-        if (abortSignal?.aborted) throw new Error('ยกเลิกการแยกเสียง');
+        if (abortSignal?.aborted) throw new Error('Separation canceled.');
         const outStart = w * step;
         const winStart = outStart - edge;
         const wL = new Float32Array(winLen);
@@ -461,8 +461,8 @@
         sampleRate: 44100,
         length: totalSamples,
         stems: [
-          { id: 'vocals', label: 'เสียงร้อง', left: vocL, right: vocR },
-          { id: 'instrumental', label: 'ดนตรีรวม', left: instL, right: instR },
+          { id: 'vocals', label: 'Vocals', left: vocL, right: vocR },
+          { id: 'instrumental', label: 'Instrumental', left: instL, right: instR },
         ],
       };
     }
@@ -473,12 +473,12 @@
     const step = SIX_STEP_PACKETS * PACKET_FRAMES; // 258048
     const fade = SIX_XFADE_PACKETS * PACKET_FRAMES; // 8192
     const names = [
-      ['drums', 'กลอง'],
-      ['bass', 'เบส'],
-      ['vocals', 'เสียงร้อง'],
-      ['other', 'เสียงอื่น ๆ'],
-      ['guitar', 'กีตาร์'],
-      ['piano', 'เปียโน / คีย์บอร์ด'],
+      ['drums', 'Drums'],
+      ['bass', 'Bass'],
+      ['vocals', 'Vocals'],
+      ['other', 'Other'],
+      ['guitar', 'Guitar'],
+      ['piano', 'Piano / Keys'],
     ];
     const stemLefts = names.map(() => new Float32Array(totalSamples));
     const stemRights = names.map(() => new Float32Array(totalSamples));
@@ -486,7 +486,7 @@
     let prevTail = null;
 
     for (let w = 0; w < totalWindows; w++) {
-      if (abortSignal?.aborted) throw new Error('ยกเลิกการแยกเสียง');
+      if (abortSignal?.aborted) throw new Error('Separation canceled.');
       const outStart = w * step;
       const winStart = outStart - edge;
       const planar = new Float32Array(2 * L);
@@ -677,7 +677,7 @@
       });
     }
 
-    cb.onStatus?.('กำลังเตรียมโหมดเร็วพิเศษในเบราว์เซอร์…');
+    cb.onStatus?.('Starting Fast mode…');
     // Load all 3 small branch workers in parallel (~0.5–1.5s total)
     let workers;
     try {

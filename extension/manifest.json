@@ -2,9 +2,9 @@
   "manifest_version": 3,
   "name": "Karaoke Live — AI Vocal & Stem Mixer",
   "short_name": "Karaoke Live",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "minimum_chrome_version": "116",
-  "description": "ตัดเสียงร้องคาราโอเกะสดและแยกเครื่องดนตรี 6 แทร็กบนเบราว์เซอร์ หรือแยกไฟล์เพลงออฟไลน์ ฟรี ทำงานบนเครื่อง 100%",
+  "description": "Reduce vocals on YouTube, mix six stems, or separate audio files in Studio. Audio processing runs on your device.",
   "icons": {
     "16": "icons/icon-16.png",
     "32": "icons/icon-32.png",
@@ -16,7 +16,7 @@
   "host_permissions": ["https://www.youtube.com/*"],
   "background": { "service_worker": "background.js" },
   "action": {
-    "default_title": "คาราโอเกะสด",
+    "default_title": "Karaoke Live",
     "default_popup": "popup.html",
     "default_icon": {
       "16": "icons/icon-16.png",
@@ -26,6 +26,6 @@
     }
   },
   "content_security_policy": {
-    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'; connect-src ws://127.0.0.1:46237 ws://127.0.0.1:46238 ws://127.0.0.1:46239 https://huggingface.co https://*.huggingface.co https://*.hf.co blob: data:"
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'; connect-src 'self' ws://127.0.0.1:46237 ws://127.0.0.1:46238 ws://127.0.0.1:46239 https://huggingface.co https://*.huggingface.co https://*.hf.co blob: data:"
   }
 }
